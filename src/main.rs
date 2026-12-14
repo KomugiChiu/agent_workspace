@@ -112,6 +112,7 @@ struct State {
     current: usize,
     job: Option<Job>,
     demo: bool,
+    hidden: std::collections::HashSet<String>,
 }
 impl State {
     fn live() -> Self {
@@ -122,6 +123,10 @@ impl State {
             current: 0,
             job: None,
             demo: false,
+            hidden: fs::read(claude::data().join("hidden.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default(),
         };
         let _ = state.sync(0);
         if let Ok(bytes) = fs::read(claude::data().join("projects.json"))
@@ -169,8 +174,8 @@ impl State {
             self.projects.push(Project { dir, open: save });
             self.projects.len() - 1
         };
+        self.sync(group)?;
         if save {
-            self.sync(group)?;
             self.projects[group].open = true;
             let paths = self
                 .projects
@@ -193,7 +198,11 @@ impl State {
         }
     }
     fn show_group(&mut self, app: &App, g: usize) {
-        if let Some(i) = self.chats.iter().position(|c| c.group == g) {
+        if let Some(i) = self.chats.iter().position(|c| {
+            c.group == g
+                && (app.get_show_hidden()
+                    || c.id.as_ref().is_none_or(|id| !self.hidden.contains(id)))
+        }) {
             self.switch(app, i)
         } else {
             self.create(app, g)
@@ -241,6 +250,11 @@ impl State {
                 }
             }
             for (i, c) in self.chats.iter().enumerate().filter(|(_, c)| c.group == g) {
+                if !app.get_show_hidden()
+                    && c.id.as_ref().is_some_and(|id| self.hidden.contains(id))
+                {
+                    continue;
+                }
                 if c.file.as_ref().is_some_and(|p| !p.is_file())
                     && c.draft.is_empty()
                     && i != self.current
@@ -248,7 +262,11 @@ impl State {
                     continue;
                 }
                 rows.push(Entry {
-                    title: c.title.clone(),
+                    title: if c.id.as_ref().is_some_and(|id| self.hidden.contains(id)) {
+                        format!("(隱藏) {}", c.title).into()
+                    } else {
+                        c.title.clone()
+                    },
                     nested: g != 0,
                     active: self.current == i,
                     id: i as i32,
@@ -416,6 +434,15 @@ impl State {
                 dir.clone(),
                 c.id.clone(),
                 draft.to_string(),
+                claude::Options {
+                    model: app.get_model_choice().to_string(),
+                    effort: ["", "low", "medium", "high", "xhigh", "max"]
+                        [app.get_effort_index() as usize]
+                        .into(),
+                    permissions: ["", "manual", "acceptEdits", "auto", "plan"]
+                        [app.get_permission_index() as usize]
+                        .into(),
+                },
                 tx,
                 stop.clone(),
             );
@@ -601,6 +628,7 @@ impl State {
             current: 0,
             job: None,
             demo: true,
+            hidden: Default::default(),
         }
     }
 }
@@ -692,6 +720,44 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
     let state = Rc::new(RefCell::new(state));
+    let s = state.clone();
+    let weak = app.as_weak();
+    app.on_filter(move || s.borrow().sidebar(&weak.unwrap()));
+    let s = state.clone();
+    let weak = app.as_weak();
+    app.on_hide_chat(move || {
+        let app = weak.unwrap();
+        let mut state = s.borrow_mut();
+        if state.job.is_some() {
+            return;
+        }
+        let current = state.current;
+        let Some(id) = state.chats[current].id.clone() else {
+            app.set_notice("送出第一則訊息後即可隱藏對話".into());
+            return;
+        };
+        if !state.hidden.remove(&id) {
+            state.hidden.insert(id.clone());
+        }
+        let result = (|| -> io::Result<()> {
+            fs::create_dir_all(claude::data())?;
+            fs::write(
+                claude::data().join("hidden.json"),
+                serde_json::to_vec(&state.hidden)?,
+            )?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            app.set_notice(e.to_string().into());
+            return;
+        }
+        if !app.get_show_hidden() && state.hidden.contains(&id) {
+            let g = state.chats[current].group;
+            state.show_group(&app, g);
+        } else {
+            state.sidebar(&app)
+        }
+    });
     let weak = app.as_weak();
     let s = state.clone();
     app.on_select(move |id| {

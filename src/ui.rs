@@ -1,6 +1,6 @@
 slint::slint! {
     #[edition = "1.19"]
-    import { ListView, ScrollView } from "std-widgets.slint";
+    import { ListView, ScrollView, ComboBox } from "std-widgets.slint";
     export struct Entry { title: string, group: bool, nested: bool, expanded: bool, active: bool, id: int }
     export struct Message { body: string, mine: bool }
     export struct Block { styled: styled-text, lang: string, size: int }
@@ -110,6 +110,12 @@ slint::slint! {
         callback select(int);
         callback create(bool);
         callback send();
+        callback hide-chat();
+        callback filter();
+        in-out property <bool> show-hidden;
+        in-out property <string> model-choice;
+        in-out property <int> effort-index;
+        in-out property <int> permission-index;
         callback cancel();
         callback answer(string,bool);
         callback changed(string);
@@ -201,9 +207,25 @@ slint::slint! {
                 Label { text: "＋ 專案內對話"; font-size: 13px; horizontal-alignment: center; }
                 add := TouchArea { clicked => { root.create(true); } }
             }
-            Rectangle { y: 69px; height: 1px; background: Theme.line; }
+            HorizontalLayout {
+                x: 24px; y: 72px; width: parent.width - 48px; height: 31px; spacing: 8px;
+                ComboBox { enabled: !root.busy; model: ["CLI model", "sonnet", "opus", "haiku"]; selected(v)=> {root.model-choice = v == "CLI model" ? "" : v;} }
+                ComboBox { enabled: !root.busy; model: ["CLI effort","low","medium","high","xhigh","max"]; current-index <=> root.effort-index; }
+                ComboBox { enabled: !root.busy; model: ["CLI 權限","手動確認","自動編輯","Claude Auto","Plan"]; current-index <=> root.permission-index; }
+                Rectangle {
+                    width: 62px; border-width: 1px; border-color: Theme.line; border-radius: 6px;
+                    Label { text: "隱藏／還原"; font-size: 11px; horizontal-alignment: center; }
+                    TouchArea { enabled: !root.busy; clicked=>{root.hide-chat();} }
+                }
+                Rectangle {
+                    width: 72px; border-width: 1px; border-color: Theme.line; border-radius: 6px;
+                    Label { text: root.show-hidden ? "包含隱藏 ✓" : "包含隱藏"; font-size: 11px; horizontal-alignment: center; }
+                    TouchArea { clicked=>{root.show-hidden = !root.show-hidden;root.filter();} }
+                }
+            }
+            Rectangle { y: 112px; height: 1px; background: Theme.line; }
             feed := ListView {
-                y: 85px; height: composer.y - self.y - (root.notice == "" ? 10px : 43px);
+                y: 123px; height: composer.y - self.y - (root.notice == "" ? 10px : 43px);
                 for msg in root.messages: Bubble { msg: msg; blocks: root.render(msg.body); }
             }
             if root.messages.length == 0: Label {

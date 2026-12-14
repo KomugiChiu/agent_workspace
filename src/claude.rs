@@ -200,7 +200,7 @@ fn scan(base: &Path, dir: &Path) -> io::Result<Vec<Session>> {
     }
     for item in fs::read_dir(base)? {
         let item = item?;
-        if !folder(dir, &item.path()) || !item.file_type()?.is_dir() {
+        if !item.file_type()?.is_dir() {
             continue;
         }
         for file in fs::read_dir(item.path())? {
@@ -339,17 +339,25 @@ fn executable() -> PathBuf {
     bins.sort();
     bins.pop().unwrap_or_else(|| "claude".into())
 }
+#[derive(Default)]
+pub struct Options {
+    pub model: String,
+    pub effort: String,
+    pub permissions: String,
+}
 pub fn start(
     dir: PathBuf,
     id: Option<String>,
     prompt: String,
+    options: Options,
     tx: Sender<Event>,
     stop: Arc<AtomicBool>,
 ) -> (Input, thread::JoinHandle<()>) {
     let (input, rx) = std::sync::mpsc::channel();
     let sender = input.clone();
     let handle = thread::spawn(move || {
-        let result = run(dir, id, prompt, &tx, stop, sender, rx).map_err(|e| e.to_string());
+        let result =
+            run(dir, id, prompt, options, &tx, stop, sender, rx).map_err(|e| e.to_string());
         let _ = tx.send(Event::Done(result));
     });
     (input, handle)
@@ -358,6 +366,7 @@ fn run(
     dir: PathBuf,
     id: Option<String>,
     prompt: String,
+    options: Options,
     tx: &Sender<Event>,
     stop: Arc<AtomicBool>,
     sender: Input,
@@ -378,9 +387,19 @@ fn run(
         "--permission-prompt-tool",
         "stdio",
     ]);
+    if !options.model.is_empty() {
+        cmd.args(["--model", &options.model]);
+    }
+    if !options.effort.is_empty() {
+        cmd.args(["--effort", &options.effort]);
+    }
+    if !options.permissions.is_empty() {
+        cmd.args(["--permission-mode", &options.permissions]);
+    }
     if let Some(id) = id {
         cmd.args(["--resume", &id]);
     }
+
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -462,6 +481,9 @@ fn run(
                     partial = false;
                 }
                 "result" => {
+                    if let Some(id) = row["session_id"].as_str() {
+                        send(Event::Id(id.into()))
+                    }
                     let _ = control.send(None);
                     let t = row["result"].as_str().unwrap_or("");
                     if row["is_error"] == true || row["subtype"] != "success" {
@@ -561,7 +583,7 @@ mod tests {
     fn colliding_folder_keys_and_incomplete_jsonl() {
         let dir = std::env::temp_dir().join(format!("nvt-check-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
-        let encoded = dir.join("-work-a-b");
+        let encoded = dir.join("cli-version-dependent-folder");
         fs::create_dir(&encoded).unwrap();
         let file = encoded.join("04299515-3103-40ea-98f6-d400b29066da.jsonl");
         fs::write(&file,r#"{"type":"user","cwd":"/work/a_b","message":{"content":"first"}}

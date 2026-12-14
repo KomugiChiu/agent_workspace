@@ -43,3 +43,14 @@ $env:KOMUGI_CLAUDE_EXE = "C:\tools\claude.exe"
 ## 驗證範圍
 
 由 Ubuntu 交叉編譯，已在隔離 Wine 9 環境以官方 Windows Claude Code 2.1.346 和本機測試模型端點驗證啟動、中文路徑、載入歷史、續聊、設定繼承、Terminal 同步、拒絕與單次授權。Wine 的原生選擇器視窗顯示黑色，建議先用 --project。尚未在原生 Windows 或 Anthropic 雲端實測。
+
+
+## 模型、權限與隱藏對話
+
+對話上方選單可選 CLI 預設模型或 sonnet / opus / haiku，以及 CLI 預設 effort 或 low / medium / high / xhigh / max。選擇從下一次傳送開始生效，本次 App 關閉後恢復 CLI 設定。模型及 effort 是否支援由安裝的 CLI 和帳號決定。
+
+權限選單可沿用 CLI、手動確認、自動編輯、Claude Auto 或 Plan。自動編輯使用 acceptEdits，Claude Auto 使用 CLI 的 auto 模式。Auto 的帳號、模型限制及錯誤由 CLI 回傳，不會由 GUI 自行略過權限。相關語意見 [Claude Code 權限文件](https://code.claude.com/docs/en/permissions)。
+
+「隱藏／還原」作用於目前已保存的對話，「包含隱藏」可找回被隱藏的紀錄後再還原。這版提供可還原的隱藏功能，原始 JSONL 保留。隱藏名單存於 App 資料目錄的 hidden.json。
+
+修正 App 重啟載入 Project 時未掃描 Sessions 的問題，並以 JSONL 內的 cwd 確認專案，避免 CLI 編碼目錄變動導致找不到紀錄。尚未送出的空白對話與草稿仍只保留在記憶體。
