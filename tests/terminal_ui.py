@@ -96,11 +96,12 @@ def run(base):
         snap('usage')
         # Settings save through the visible modal and the multi-line compose path.
         click(230,37);snap('settings')
+        click(798,213);click(798,295) # increase interface and terminal sizes
         click(790,473)
         settings=base/'appdata/nvt-agents/settings.json'
         wait_for(settings.exists)
         saved=json.loads(settings.read_text())
-        assert saved['terminal_size']==14 and saved['compose'] is True,saved
+        assert saved['terminal_size']==15 and saved['ui_size']==16 and saved['compose'] is True,saved
         x.XResizeWindow(d,wid,1120,760);x.XSync(d,0);time.sleep(.3)
         click(440,675)
         for k in 'compose':key(k)
@@ -147,9 +148,29 @@ def run(base):
         resumed=[e for e in events() if 'start' in e][2]
         assert resumed['id']==first['id'] and resumed['start'][0]=='--resume'
         snap('resumed')
-        gui.terminate();gui.wait()
+        # Graceful close saves the live appearance preferences.
+        click(290,735) # light -> dark, after resizing sidebar to 350
+        click(993,119) # hide compose panel
+        class ClientMessage(c.Structure):
+            _fields_=[('type',c.c_int),('serial',c.c_ulong),('send_event',c.c_int),
+                      ('display',c.c_void_p),('window',c.c_ulong),('message_type',c.c_ulong),
+                      ('format',c.c_int),('data',c.c_long*5)]
+        x.XInternAtom.restype=c.c_ulong
+        event=ClientMessage(33,0,1,d,wid,x.XInternAtom(d,b'WM_PROTOCOLS',0),32)
+        event.data[0]=x.XInternAtom(d,b'WM_DELETE_WINDOW',0)
+        x.XSendEvent(d,wid,0,0,c.byref(event));x.XSync(d,0)
+        wait_for(lambda:gui.poll() is not None)
+        saved=json.loads(settings.read_text())
+        assert saved['dark'] is True and saved['compose'] is False,saved
+        assert abs(saved['sidebar_width']-350)<10,saved
         wait_for(lambda:gone(second['pid']) and gone(resumed['pid']))
-        print('PASS input, 2 sessions, background heartbeat, switch without restart, resize, close preserves transcript, resume same ID, exit cleans child processes')
+        # Relaunch and inspect restored appearance through the settings dialog.
+        gui=sp.Popen(['target/release/komugi-agent-workspace','--terminal'],env=env)
+        time.sleep(1)
+        wid=int(sp.check_output(['xwininfo','-name','komugi agent workspace']).split(b'id: ')[1].split()[0],16)
+        x.XSetInputFocus(d,wid,2,0);x.XResizeWindow(d,wid,1120,760);x.XSync(d,0)
+        snap('restored-settings')
+        print('PASS input, settings save and restore, compose, 2 sessions, background heartbeat, switch, resize, close preserves transcript, resume same ID, exit cleans child processes')
     finally:
         if gui.poll() is None:gui.terminate();gui.wait()
 

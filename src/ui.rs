@@ -33,7 +33,7 @@ slint::slint! {
         in-out property <bool> compose-enabled:true;
         callback shell();
         in property <string> shell-label:"開啟 CMD";
-        private property <string> composed;
+        in-out property <string> composed;
         in property <bool> connected;
         in-out property <bool> selecting;
         private property <string> selection-text;
@@ -292,6 +292,7 @@ slint::slint! {
         in-out property <int> ui-font-size <=> Theme.ui-size;
         in-out property <int> terminal-font-size:14;
         in-out property <bool> compose-enabled:true;
+        in-out property <string> terminal-draft;
         in-out property <bool> settings-open;
         in-out property <string> settings-ui-font;
         in-out property <string> settings-terminal-font;
@@ -526,6 +527,7 @@ slint::slint! {
             snapshot:root.terminal-text; status:root.notice=="" ? root.terminal-status : root.notice;
             shell-label:root.remote-project ? "遠端 Shell" : "開啟 CMD";
             font-px:root.terminal-font-size; compose-enabled <=> root.compose-enabled;
+            composed <=> root.terminal-draft;
             shell=>{root.terminal-shell();}
             connected:root.terminal-connected;
             cursor-visible:root.terminal-cursor-visible;

@@ -7,6 +7,8 @@ pub struct Preferences {
     pub terminal_font: String,
     pub terminal_size: i32,
     pub compose: bool,
+    pub dark: bool,
+    pub sidebar_width: f32,
 }
 fn valid_font(value: &Value, default: &str) -> String {
     value
@@ -24,6 +26,8 @@ impl Preferences {
             terminal_font: terminal.into(),
             terminal_size: 14,
             compose: true,
+            dark: false,
+            sidebar_width: 253.,
         }
     }
     fn path() -> PathBuf {
@@ -51,11 +55,16 @@ impl Preferences {
                 .unwrap_or(default.terminal_size as i64)
                 .clamp(10, 32) as i32,
             compose: v["compose"].as_bool().unwrap_or(default.compose),
+            dark: v["dark"].as_bool().unwrap_or(default.dark),
+            sidebar_width: v["sidebar_width"]
+                .as_f64()
+                .unwrap_or(default.sidebar_width as f64)
+                .clamp(205., 420.) as f32,
         }
     }
     pub fn normalized(&self) -> Self {
         Self::from_value(
-            &json!({"ui_font":self.ui_font,"terminal_font":self.terminal_font,"ui_size":self.ui_size,"terminal_size":self.terminal_size,"compose":self.compose}),
+            &json!({"ui_font":self.ui_font,"terminal_font":self.terminal_font,"ui_size":self.ui_size,"terminal_size":self.terminal_size,"compose":self.compose,"dark":self.dark,"sidebar_width":self.sidebar_width}),
             &Self::defaults("Segoe UI", "Consolas"),
         )
     }
@@ -68,7 +77,7 @@ impl Preferences {
             serde_json::to_vec_pretty(&json!({
                 "ui_font":prefs.ui_font,"ui_size":prefs.ui_size,
                 "terminal_font":prefs.terminal_font,"terminal_size":prefs.terminal_size,
-                "compose":prefs.compose
+                "compose":prefs.compose,"dark":prefs.dark,"sidebar_width":prefs.sidebar_width
             }))?,
         )?;
         fs::rename(temp, Self::path())
@@ -88,7 +97,12 @@ mod tests {
         assert_eq!(p.terminal_font, "mono");
         assert_eq!((p.ui_size, p.terminal_size), (24, 10));
         assert!(p.compose);
-        let p = Preferences::from_value(&json!({"compose":false}), &d);
+        let p = Preferences::from_value(
+            &json!({"compose":false,"dark":true,"sidebar_width":999}),
+            &d,
+        );
         assert!(!p.compose);
+        assert!(p.dark);
+        assert_eq!(p.sidebar_width, 420.);
     }
 }

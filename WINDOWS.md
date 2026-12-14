@@ -86,4 +86,8 @@ Linux 需安裝 Python 3 與 Claude CLI。App 透過 SSH 讀取遠端資料夾�
 
 終端修正組字時的按鍵轉送與預編輯文字顯示；底部多行輸入列可先完成中文組字，再「貼入終端」或「送出」，Enter 在輸入列中換行。原生 Windows 11 IME 仍需實機驗證。
 
+Ubuntu 已以實際 Fcitx5 拼音驗證多行輸入列與直接終端的「你好」組字／提交，並檢查組字按鍵沒有提早送入 PTY。X11 修正使用固定版本 winit 的局部修補，保留 context 重建時的焦點；不改動 Windows 平台程式碼。修補來源與範圍見 vendor/winit/KOMUGI_PATCH.md。
+
 Windows 的「開啟 CMD」會在 ConPTY 分頁執行系統 cmd.exe；嵌入畫面仍由 App 繪製。遠端 Project 同一按鈕改為「遠端 Shell」。
+
+外觀設定也會在正常關閉 App 時儲存當前深淺色模式、側欄寬度與中文輸入列開關。每個 Session 的多行草稿各自保留，切換再返回會還原；未送出的草稿目前不跨 App 重啟保存。

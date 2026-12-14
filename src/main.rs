@@ -44,6 +44,7 @@ struct Chat {
     title: SharedString,
     messages: Rc<VecModel<Message>>,
     draft: SharedString,
+    terminal_draft: SharedString,
 }
 
 impl Chat {
@@ -59,6 +60,7 @@ impl Chat {
             title: title.into(),
             messages: Rc::new(VecModel::from(messages)),
             draft: SharedString::new(),
+            terminal_draft: SharedString::new(),
         }
     }
 }
@@ -655,6 +657,7 @@ impl State {
         app.set_notice("".into());
         app.set_actual_model("".into());
         self.chats[self.current].draft = app.get_draft();
+        self.chats[self.current].terminal_draft = app.get_terminal_draft();
         if !self.demo && i != self.current && self.chats[self.current].file.is_some() {
             self.chats[self.current].messages = Rc::default();
         }
@@ -681,6 +684,7 @@ impl State {
         self.projects[g].open = true;
         app.set_heading(c.title.clone());
         app.set_draft(c.draft.clone());
+        app.set_terminal_draft(c.terminal_draft.clone());
         app.set_messages(c.messages.clone().into());
         app.set_project(self.name(g));
         app.set_in_project(g != 0);
@@ -1062,6 +1066,8 @@ fn apply_preferences(app: &App, prefs: &preferences::Preferences) {
     app.set_ui_font_size(prefs.ui_size);
     app.set_terminal_font_size(prefs.terminal_size);
     app.set_compose_enabled(prefs.compose);
+    app.set_dark(prefs.dark);
+    app.set_side_width(prefs.sidebar_width);
 }
 fn main() -> Result<(), slint::PlatformError> {
     slint::BackendSelector::new()
@@ -1109,6 +1115,8 @@ fn main() -> Result<(), slint::PlatformError> {
             terminal_font: app.get_settings_terminal_font().to_string(),
             terminal_size: app.get_settings_terminal_size(),
             compose: app.get_settings_compose(),
+            dark: app.get_dark(),
+            sidebar_width: app.get_side_width(),
         };
         if prefs.ui_font.trim().is_empty() || prefs.terminal_font.trim().is_empty() {
             app.set_settings_error("字型名稱不能留空".into());
@@ -1135,7 +1143,9 @@ fn main() -> Result<(), slint::PlatformError> {
         app.set_settings_error("".into());
     });
     app.on_render(markdown::render);
-    app.set_dark(std::env::args().any(|s| s == "--dark"));
+    if std::env::args().any(|s| s == "--dark") {
+        app.set_dark(true);
+    }
     let scenario = std::env::args()
         .skip(1)
         .find(|s| s != "--dark" && s != "--terminal" && s != "--chat-ui")
@@ -1562,6 +1572,20 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
     let result = app.run();
+    if !demo {
+        let prefs = preferences::Preferences {
+            ui_font: app.get_ui_family().to_string(),
+            ui_size: app.get_ui_font_size(),
+            terminal_font: app.get_code_family().to_string(),
+            terminal_size: app.get_terminal_font_size(),
+            compose: app.get_compose_enabled(),
+            dark: app.get_dark(),
+            sidebar_width: app.get_side_width(),
+        };
+        if let Err(e) = prefs.save() {
+            eprintln!("儲存外觀設定失敗：{e}");
+        }
+    }
     state.borrow_mut().job = None;
     state.borrow_mut().terminals.clear();
     result
@@ -1582,10 +1606,13 @@ mod tests {
         let mut state = State::demo();
         state.switch(&app, 0);
         app.set_draft("專案草稿".into());
+        app.set_terminal_draft("第一個終端\n中文草稿".into());
         let other = state.chats.len();
         state.chats.push(Chat::new(CHATS, "新對話", vec![]));
         state.switch(&app, other);
         assert!(app.get_draft().is_empty());
+        assert!(app.get_terminal_draft().is_empty());
+        app.set_terminal_draft("第二個終端".into());
         state.send(&app);
         assert_eq!(app.get_messages().row_count(), 0);
         app.set_draft("測試".into());
@@ -1595,6 +1622,10 @@ mod tests {
         assert!(app.get_draft().is_empty());
         state.switch(&app, 0);
         assert_eq!(app.get_draft(), "專案草稿");
+        assert_eq!(app.get_terminal_draft(), "第一個終端\n中文草稿");
+        state.switch(&app, other);
+        assert_eq!(app.get_terminal_draft(), "第二個終端");
+        state.switch(&app, 0);
         assert_eq!(app.get_messages().row_count(), 4);
     }
 }

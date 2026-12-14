@@ -26,7 +26,13 @@ python3 tests/terminal_claude.py
 
 左側「SSH…」可直接輸入 `ssh oaalnx40`，選擇 Linux Project，讀取並 resume 遠端 Session。沿用 Windows OpenSSH config、金鑰和 agent，遠端沿用 Linux 的 Claude 設定。遠端需要 Python 3；清單查詢目前需非互動金鑰登入。詳見 [SSH 操作說明](WINDOWS.md#ssh-遠端-linux)。
 
-齒輪提供字型與大小設定；底部多行輸入列可完成中文組字後送入終端。原生 Windows IME 仍需實機驗證。
+齒輪提供字型與大小設定；正常退出會保留深淺色、側欄寬度與輸入列開關。各 Session 的多行草稿獨立保留於執行期間。底部輸入列與直接終端已用真實 Fcitx5 中文組字驗證，Windows 原生 IME 仍需實機驗證。
+
+X11 的輸入 context 重建焦點修補固定於 [winit 本機副本](vendor/winit/KOMUGI_PATCH.md)，不增加執行時依賴。中文輸入測試需 Fcitx5、拼音引擎及私人 D-Bus：
+
+```sh
+dbus-run-session -- python3 tests/terminal_ime.py
+```
 
 SSH 整合測試使用隔離的 localhost SSH 伺服器與真實 OpenSSH Client，CLI 以 PTY fixture 模擬，不使用真實帳號或 API。測試額外需安裝 Python `asyncssh`：
 
