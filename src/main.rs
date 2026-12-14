@@ -2,6 +2,7 @@
 mod claude;
 #[cfg(feature = "heap-probe")]
 mod heap_probe;
+mod notifications;
 mod platform;
 mod preferences;
 mod sources;
@@ -122,6 +123,7 @@ impl Drop for Job {
     }
 }
 struct State {
+    notifier: Option<notifications::Notifier>,
     sources: Vec<sources::Source>,
     source_cache: Arc<std::sync::Mutex<sources::Cache>>,
     source_busy: bool,
@@ -141,6 +143,27 @@ struct State {
     hidden: std::collections::HashSet<String>,
 }
 impl State {
+    fn notify(&mut self, app: &App, index: usize, event: notifications::Event, test: bool) {
+        let title = format!(
+            "{} · {}",
+            self.name(self.chats[index].group),
+            self.chats[index].title
+        );
+        if let Some(notifier) = &mut self.notifier {
+            notifier.send(app, index, event, &title, test);
+        }
+    }
+    fn poll_notifications(&mut self, app: &App) {
+        let events = self
+            .terminals
+            .iter()
+            .flat_map(|(i, t)| t.notifications().into_iter().map(|e| (*i, e)))
+            .collect::<Vec<_>>();
+        for (i, event) in events {
+            self.notify(app, i, event, false);
+        }
+    }
+
     fn detach_sources(&mut self) {
         self.source_cache
             .lock()
@@ -613,11 +636,26 @@ impl State {
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let (r, k) = terminal_size(app);
         let launched = if let Some(remote) = &self.projects[c.group].remote {
-            terminal::Terminal::launch_remote(remote, &id, resume, c.shell, r, k)
+            terminal::Terminal::launch_remote(
+                remote,
+                &id,
+                resume,
+                c.shell,
+                r,
+                k,
+                app.get_notify_done() || app.get_notify_permission(),
+            )
         } else if c.shell {
             terminal::Terminal::launch_shell(dir, r, k)
         } else {
-            terminal::Terminal::launch(dir, &id, resume, r, k)
+            terminal::Terminal::launch(
+                dir,
+                &id,
+                resume,
+                r,
+                k,
+                app.get_notify_done() || app.get_notify_permission(),
+            )
         };
         match launched {
             Ok(term) => {
@@ -692,6 +730,7 @@ impl State {
     fn live() -> Self {
         let dir = claude::data().join("chats");
         let mut state = Self {
+            notifier: None,
             sources: sources::load(),
             source_cache: Default::default(),
             source_busy: false,
@@ -1130,10 +1169,12 @@ impl State {
         let c = &mut self.chats[self.current];
         let mut dirty = false;
         let mut done = None;
+        let mut permission_notification = false;
         while let Ok(ev) = job.rx.try_recv() {
             match ev {
                 Event::Permission(p) => {
                     if !job.stop.load(Ordering::Relaxed) {
+                        permission_notification = true;
                         job.requests.push_back(p);
                         job.show_prompt(app)
                     }
@@ -1168,6 +1209,8 @@ impl State {
             }
             app.invoke_jump(c.messages.row_count() as i32 - 1);
         }
+        let completed =
+            done.as_ref().is_some_and(|r| r.is_ok()) && !job.stop.load(Ordering::Relaxed);
         if let Some(result) = done {
             job.requests.clear();
             job.show_prompt(app);
@@ -1211,6 +1254,17 @@ impl State {
             }
             self.sidebar(app);
             scroll_end(app);
+        }
+        if completed {
+            self.notify(app, self.current, notifications::Event::Done, false);
+        }
+        if permission_notification
+            && self
+                .job
+                .as_ref()
+                .is_some_and(|j| !j.requests.is_empty() && !j.stop.load(Ordering::Relaxed))
+        {
+            self.notify(app, self.current, notifications::Event::Permission, false);
         }
     }
     fn demo() -> Self {
@@ -1280,6 +1334,7 @@ impl State {
         }
         Self {
             chats,
+            notifier: None,
             sources: sources::load(),
             source_cache: Default::default(),
             source_busy: false,
@@ -1332,8 +1387,14 @@ fn apply_preferences(app: &App, prefs: &preferences::Preferences) {
     app.set_compose_enabled(prefs.compose);
     app.set_dark(prefs.dark);
     app.set_side_width(prefs.sidebar_width);
+    app.set_notify_done(prefs.notify_done);
+    app.set_notify_permission(prefs.notify_permission);
+    app.set_notify_background(prefs.notify_background);
 }
 fn main() -> Result<(), slint::PlatformError> {
+    if notifications::emit_hook() {
+        return Ok(());
+    }
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
@@ -1381,6 +1442,9 @@ fn main() -> Result<(), slint::PlatformError> {
             compose: app.get_settings_compose(),
             dark: app.get_dark(),
             sidebar_width: app.get_side_width(),
+            notify_done: app.get_notify_done(),
+            notify_permission: app.get_notify_permission(),
+            notify_background: app.get_notify_background(),
         };
         if prefs.ui_font.trim().is_empty() || prefs.terminal_font.trim().is_empty() {
             app.set_settings_error("字型名稱不能留空".into());
@@ -1435,6 +1499,18 @@ fn main() -> Result<(), slint::PlatformError> {
         "" | "--demo" | "--project" => (),
         _ => panic!("usage: komugi-agent-workspace [--dark] [--demo|--empty|--long|--project DIR]"),
     }
+    let notifier = notifications::Notifier::new(app.as_weak());
+    {
+        use i_slint_backend_winit::{EventResult, WinitWindowAccessor, winit};
+        let focused = notifier.focused.clone();
+        app.window().on_winit_window_event(move |_, event| {
+            if let winit::event::WindowEvent::Focused(active) = event {
+                focused.store(*active, Ordering::Relaxed);
+            }
+            EventResult::Propagate
+        });
+    }
+    state.notifier = Some(notifier);
     state.switch(
         &app,
         if !matches!(scenario.as_str(), "--long" | "--empty") {
@@ -1463,6 +1539,40 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
     let state = Rc::new(RefCell::new(state));
+    let s = state.clone();
+    let weak = app.as_weak();
+    app.on_notification_test(move || {
+        let a = weak.unwrap();
+        let mut state = s.borrow_mut();
+        let current = state.current;
+        state.notify(&a, current, notifications::Event::Done, true);
+        a.set_notification_status("已送出測試通知；請檢查系統通知區。".into());
+    });
+    let weak = app.as_weak();
+    app.on_notification_error(move |error| {
+        let a = weak.unwrap();
+        a.set_notification_status(format!("通知失敗：{error}").into());
+    });
+    let weak = app.as_weak();
+    app.on_notification_save(move || {
+        let a = weak.unwrap();
+        let prefs = preferences::Preferences {
+            ui_font: a.get_ui_family().to_string(),
+            ui_size: a.get_ui_font_size(),
+            terminal_font: a.get_code_family().to_string(),
+            terminal_size: a.get_terminal_font_size(),
+            compose: a.get_compose_enabled(),
+            dark: a.get_dark(),
+            sidebar_width: a.get_side_width(),
+            notify_done: a.get_notify_done(),
+            notify_permission: a.get_notify_permission(),
+            notify_background: a.get_notify_background(),
+        };
+        match prefs.save() {
+            Ok(()) => a.set_notification_open(false),
+            Err(e) => a.set_notification_status(e.to_string().into()),
+        }
+    });
     let s = state.clone();
     let weak = app.as_weak();
     app.on_source_manage(move || {
@@ -1709,6 +1819,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     {
                         state.refresh_sources(&a, None, None, false);
                     }
+                    state.poll_notifications(&a);
                     if state.terminal_mode {
                         state.terminal_frame(&a, false);
                         if !state.remote_inflight
@@ -1957,6 +2068,9 @@ fn main() -> Result<(), slint::PlatformError> {
             compose: app.get_compose_enabled(),
             dark: app.get_dark(),
             sidebar_width: app.get_side_width(),
+            notify_done: app.get_notify_done(),
+            notify_permission: app.get_notify_permission(),
+            notify_background: app.get_notify_background(),
         };
         if let Err(e) = prefs.save() {
             eprintln!("儲存外觀設定失敗：{e}");
@@ -1964,6 +2078,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     state.borrow_mut().job = None;
     state.borrow_mut().terminals.clear();
+    state.borrow_mut().notifier = None;
     result
 }
 

@@ -9,7 +9,8 @@ def fixture():
     import tty
     tty.setraw(0)
     args=sys.argv[2:]
-    sid=args[-1]
+    mode='--resume' if '--resume' in args else '--session-id'
+    sid=args[args.index(mode)+1]
     root=Path(os.environ['CLAUDE_CONFIG_DIR'])
     events=root/'events'
     def log(msg):
@@ -27,6 +28,14 @@ def fixture():
     def resize(*_):
         log(dict(resize=list(os.get_terminal_size(0))))
     signal.signal(signal.SIGWINCH,resize)
+    def hook_event(event):
+        if '--settings' not in args:return
+        hook=json.loads(args[args.index('--settings')+1])['hooks'][event][0]['hooks'][0]
+        result=sp.run(hook['command'],shell=True,input=b'{}',capture_output=True,check=True)
+        out(json.loads(result.stdout)['terminalSequence'])
+    signal.signal(signal.SIGUSR1,lambda *_:hook_event('Stop'))
+    signal.signal(signal.SIGUSR2,lambda *_:hook_event('Notification'))
+
     out('\x1b[2J\x1b[H\x1b[36mPTY fixture 中文\x1b[0m\r\n'+sid+'\r\n> ')
     buf=bytearray()
     last=time.monotonic()
@@ -45,6 +54,13 @@ def fixture():
                 record(text)
                 if text=='/usage':
                     out('\r\n\x1b[32mUSAGE_FIXTURE\x1b[0m\r\n> ')
+                elif text in ('/notifydone','/notifypermission') and '--settings' in args:
+                    settings=json.loads(args[args.index('--settings')+1])
+                    event='Stop' if text=='/notifydone' else 'Notification'
+                    hook=settings['hooks'][event][0]['hooks'][0]
+                    result=sp.run(hook['command'],shell=True,input=b'{}',capture_output=True,check=True)
+                    out(json.loads(result.stdout)['terminalSequence'])
+                    out('\r\n> ')
                 else:out('\r\nECHO '+text+'\r\n> ')
                 buf.clear()
             else:
@@ -63,6 +79,13 @@ def run(base):
     fixture_path.write_text('#!/bin/sh\nexec /usr/bin/python3 "'+str(Path(__file__).resolve())+'" --fixture "$@"\n')
     fixture_path.chmod(0o700)
     env=dict(os.environ,HOME=str(base),CLAUDE_CONFIG_DIR=str(config),XDG_DATA_HOME=str(base/'appdata'))
+    notification_log=base/'notifications'
+    if os.environ.get('KOMUGI_TEST_NOTIFICATIONS'):
+        sink=base/'.local/bin/notify-send'
+        sink.write_text("#!/usr/bin/python3\nimport json,sys\nwith open("+repr(str(notification_log))+", 'a') as f:f.write(json.dumps(sys.argv[1:])+'\\n')\n")
+        sink.chmod(0o700)
+        env['PATH']=str(sink.parent)+os.pathsep+env['PATH']
+
     gui=sp.Popen(['target/release/komugi-agent-workspace','--terminal','--project',str(project)],env=env)
     x=c.CDLL('libX11.so.6');t=c.CDLL('libXtst.so.6')
     x.XOpenDisplay.restype=c.c_void_p
@@ -94,6 +117,39 @@ def run(base):
         file=next(config.glob('projects/*/'+first['id']+'.jsonl'))
         wait_for(lambda:'/usage' in file.read_text())
         snap('usage')
+        if os.environ.get('KOMUGI_TEST_NOTIFICATIONS'):
+            def send_command(text):
+                click(450,350)
+                for k in text:key('slash' if k=='/' else k)
+                key('Return');time.sleep(.3)
+            # Foreground notifications are suppressed by default.
+            send_command('/notifydone')
+            assert not notification_log.exists()
+            # Move keyboard focus to the X11 root: application is in background.
+            x.XDefaultRootWindow.restype=c.c_ulong
+            root_window=x.XDefaultRootWindow(d)
+            x.XSetInputFocus(d,root_window,2,0);x.XSync(d,0);time.sleep(.25)
+            # Simulate a background CLI completing without more keyboard input.
+            for name in ('done','permission'):
+                # Inject through the fixture's terminal via a signal handled below.
+                os.kill(first['pid'],signal.SIGUSR1 if name=='done' else signal.SIGUSR2)
+                wait_for(lambda:notification_log.exists() and len(notification_log.read_text().splitlines()) >= (1 if name=='done' else 2))
+            rows=[json.loads(l) for l in notification_log.read_text().splitlines()]
+            assert '回應完成' in rows[0][-2] and '等待權限確認' in rows[1][-2],rows
+            x.XSetInputFocus(d,wid,2,0);x.XSync(d,0)
+            click(230,37)
+            info=sp.check_output(['xwininfo','-id',str(wid)]).decode()
+            h=int(info.split('Height: ')[1].split()[0])
+            click(550,h//2+163)
+            snap('notifications-dialog')
+            click(342,h//2+188) # explicit test works even in foreground
+            wait_for(lambda:len(notification_log.read_text().splitlines())>=3)
+            # Dialog card is centered; save uses its bottom action row.
+            click(755,h//2+188)
+            click(707,h//2+163) # close underlying appearance settings
+            wait_for(lambda:(base/'appdata/nvt-agents/settings.json').exists())
+            saved=json.loads((base/'appdata/nvt-agents/settings.json').read_text())
+            assert saved['notify_done'] and saved['notify_permission'] and saved['notify_background'],saved
         # Settings save through the visible modal and the multi-line compose path.
         click(230,37);snap('settings')
         click(798,213);click(798,295) # increase interface and terminal sizes

@@ -43,6 +43,18 @@ python3 tests/ssh_workspace.py
 KOMUGI_TEST_MOUNTED=1 python3 tests/ssh_workspace.py
 ```
 
+## 通知
+
+「設定 → 通知…」提供回應完成、等待權限確認與只在背景通知，預設皆開啟。支援本機、SSH 及掛載來源 resume 的 App 終端；採 CLI hooks 的正式事件，不靠畫面文字辨識。Windows 使用原生通知橫幅，Ubuntu 使用 notify-send。[操作與驗證範圍](WINDOWS.md#回應完成與權限通知)。
+
+通知測試使用隔離的本機接收器，不觸發使用者桌面提示：
+
+```sh
+KOMUGI_TEST_NOTIFICATIONS=1 python3 tests/terminal_ui.py
+KOMUGI_TEST_NOTIFICATIONS=1 python3 tests/terminal_claude.py
+KOMUGI_TEST_NOTIFICATIONS=1 python3 tests/ssh_workspace.py
+```
+
 ## Windows x64
 
 [Windows 測試指南](WINDOWS.md)。建置後的可攜式 ZIP 位於 `dist/komugi-agent-workspace-windows-x64.zip`。

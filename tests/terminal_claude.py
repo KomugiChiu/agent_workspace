@@ -1,7 +1,7 @@
 """Real Claude interactive CLI + loopback model, on an isolated X11/Unix PTY.
 Requires the same X11 tools as terminal_ui.py. No user credentials or sessions.
 """
-import ctypes as c,json,os,subprocess as sp,tempfile,time
+import ctypes as c,json,os,subprocess as sp,tempfile,time,shutil,shlex
 from pathlib import Path
 from local_model import setup
 from terminal_ui import wait_for
@@ -15,6 +15,24 @@ with tempfile.TemporaryDirectory() as tmp:
         time.sleep(.6);os.environ.update(DISPLAY=display,XAUTHORITY=str(auth))
         server,env,project=setup(base)
         env['XDG_DATA_HOME']=str(base/'appdata')
+        notifications=base/'notifications'
+        hook_marker=base/'original-hook'
+        if os.environ.get('KOMUGI_TEST_NOTIFICATIONS'):
+            sink=base/'bin/notify-send';sink.parent.mkdir()
+            sink.write_text("#!/usr/bin/python3\nimport json,sys\nwith open("+repr(str(notifications))+", 'a') as f:f.write(json.dumps(sys.argv[1:])+'\\n')\n")
+            sink.chmod(0o700);env['PATH']=str(sink.parent)+os.pathsep+env['PATH']
+            prefs=base/'appdata/nvt-agents/settings.json';prefs.parent.mkdir(parents=True)
+            prefs.write_text(json.dumps(dict(notify_background=False)))
+            original=base/'.claude/settings.json'
+            values=json.loads(original.read_text())
+            values['hooks']={'Stop':[{'hooks':[{'type':'command','command':"printf ok > "+str(hook_marker)}]}]}
+            original.write_text(json.dumps(values));original_bytes=original.read_bytes()
+            native=shutil.which('claude',path=env['PATH']);assert native
+            wrapper=base/'.local/bin/claude';wrapper.parent.mkdir(parents=True)
+            wrapper.write_text('#!/bin/sh\nexec '+shlex.quote(native)+' --permission-mode default "$@"\n')
+            wrapper.chmod(0o700)
+
+
         (base/'.claude.json').write_text(json.dumps(dict(hasCompletedOnboarding=True,theme='dark',projects={str(project):dict(hasTrustDialogAccepted=True)})))
         gui=sp.Popen(['target/release/komugi-agent-workspace','--terminal','--project',str(project)],env=env)
         try:
@@ -46,11 +64,34 @@ with tempfile.TemporaryDirectory() as tmp:
             wait_for(lambda:'resume-ok' in server.answers)
             time.sleep(3.5)
             snap('reply')
+            if os.environ.get('KOMUGI_TEST_NOTIFICATIONS'):
+                wait_for(notifications.exists)
+                assert any('回應完成' in json.loads(l)[-2] for l in notifications.read_text().splitlines())
+                wait_for(hook_marker.exists)
+                actual=json.loads(original.read_text());expected=json.loads(original_bytes)
+                assert actual.get('hooks')==expected['hooks'],(expected,actual)
+                assert 'komugi:' not in original.read_text()
+                print('PASS real Claude Stop hook, existing hooks preserved, notification hooks remain session-local, test notification dispatch')
+
             for name in ['slash',*'usage','Return']:key(name)
             time.sleep(.8)
             snap('usage')
             file,=(base/'.claude/projects').glob('*/*.jsonl')
             assert 'resume-ok' in file.read_text()
+            if os.environ.get('KOMUGI_TEST_NOTIFICATIONS'):
+                server.target=base/'outside-project/approval.txt';server.target.parent.mkdir()
+                key('Escape');time.sleep(.3)
+                for name in 'komugifollow komugiwrite':key('space' if name==' ' else name)
+                key('Return')
+                time.sleep(3);snap('permission-wait')
+                Path('target/notification-model-answers.json').write_text(json.dumps(server.answers))
+                deadline=time.monotonic()+16
+                while not any('等待權限確認' in json.loads(l)[-2] for l in notifications.read_text().splitlines()):
+                    assert time.monotonic()<deadline,'No real permission notification'
+                    time.sleep(.15)
+                assert not server.target.exists(),'Notification must not grant permission'
+                snap('permission-notification')
+                print('PASS real Claude permission_prompt notification, no automatic approval')
             print('PASS real interactive Claude CLI resumed existing JSONL, received input, streamed reply, accepted /usage key input')
         finally:
             gui.terminate();gui.wait();server.shutdown();server.server_close()

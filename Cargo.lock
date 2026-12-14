@@ -2092,6 +2092,7 @@ name = "komugi-agent-workspace"
 version = "0.1.0"
 dependencies = [
  "dunce",
+ "i-slint-backend-winit",
  "notify",
  "portable-pty",
  "pulldown-cmark",

@@ -108,3 +108,19 @@ Windows 若可讀取 Linux 的 `.claude/projects`，可在齒輪設定按「Sess
 來源設定存於 App 的 session-sources.json，可新增、編輯、移除。正常啟動後自動讀取，每 10 秒在背景重整；也可手動重整。未變更的 JSONL 使用 metadata 快取，唯讀掃描，不複製或修改來源。來源不可用時保留既有清單並顯示錯誤；移除來源會改回一般 SSH Project，保留終端與對話檔。
 
 已在 Ubuntu 用隔離共享目錄與真實 OpenSSH Client 驗證：清單查詢沒有 SSH metadata 呼叫、掃描不變更 JSONL、Linux cwd 歸類、同 ID resume、關閉重開與 App 重啟載入。Windows 映射磁碟和原生 ConPTY 仍需實機確認。
+
+## 回應完成與權限通知
+
+開啟「齒輪 → 通知…」可設定「回應完成」、「等待權限確認」及「只在 App 不在前景時通知」，三項預設開啟。按「測試通知」可在前景直接驗證系統通知管道；儲存後沿用至下次啟動。
+
+支援 App 啟動的本機 Claude 終端、SSH 終端，以及由掛載 Session 來源 resume 的終端。App 在前景時預設不提醒，即使事件來自另一個分頁。關閉「只在 App 不在前景時通知」可改為所有事件都提醒。事件開關會立即過濾通知；若開啟終端時兩種通知都關閉，之後重新開啟通知需關閉並重開該終端，才會掛上 hooks。
+
+終端透過 Claude 的 Stop 與 Notification(permission_prompt) hooks 取得事件，使用 terminalSequence 經 PTY 傳回 App；SSH 不需要開額外網路埠或在 Linux 安裝通知服務。透過 --settings 只為該程序加入通知 hooks，保留檔案設定及其他 hooks；不會把 App hooks 寫入使用者或 Project 的設定檔，也不會替你批准權限。CLI 若被設定為 disableAllHooks，通知 hooks 也會被停用。
+
+使用官方 Claude CLI 2.1.346 實測。需要支援 terminalSequence 與命令 hooks 的版本；過舊版本可能沒有事件通知。「等待權限確認」沿用 Claude permission_prompt 的時機：終端權限提示出現後，未繼續輸入約六秒才發送；已自行批准、拒絕或 auto mode 直接允許的操作，不會觸發等待通知。詳細語意見 [Claude hooks 文件](https://code.claude.com/docs/en/hooks#notification)。
+
+Windows 透過原生 Shell 通知顯示橫幅，使用 App 圖示，沒有常駐 PowerShell 程序。Windows 11 的這類橫幅是暫時提示，不會在消失後保留於通知中心；系統勿擾或通知設定可能隱藏它。詳見 [Microsoft Shell_NotifyIcon 文件](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw)。目前沒有點擊通知切換 Session 的功能。Ubuntu 使用 notify-send，需要桌面通知服務。
+
+只讀取檔案清單、由其他 Terminal 獨立啟動的 CLI，不會自動取得 App 專用 hook 的事件。原本 --chat-ui 模式則直接使用 SDK 的完成與權限事件。通知只顯示 Project／Session 名稱，不帶回應全文。
+
+已測試前景抑制、背景完成／權限提醒、手動測試通知、設定保存、官方 CLI 的真實 Stop／權限提示、原有 hooks 保留，以及透過真實 SSH PTY 傳遞事件。測試以隔離通知接收器取代桌面通知服務；Windows 原生橫幅仍需實機驗證。

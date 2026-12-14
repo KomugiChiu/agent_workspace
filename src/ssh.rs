@@ -202,12 +202,25 @@ pub fn dispatch(
             app.upgrade_in_event_loop(move |a| a.invoke_remote_result(event.to_string().into()));
     });
 }
+#[cfg(test)]
 pub fn terminal_command(
     remote: &Remote,
     id: &str,
     resume: bool,
     shell: bool,
 ) -> io::Result<String> {
+    terminal_command_with_settings(remote, id, resume, shell, None)
+}
+pub fn terminal_command_with_settings(
+    remote: &Remote,
+    id: &str,
+    resume: bool,
+    shell: bool,
+    settings: Option<&str>,
+) -> io::Result<String> {
+    let extra = settings
+        .map(|s| format!(" --settings {}", quote(s)))
+        .unwrap_or_default();
     let path = if remote.path == "~" {
         "$HOME".to_owned()
     } else {
@@ -227,7 +240,7 @@ pub fn terminal_command(
                 quote(&format!(
                     "cd {path} || exit; cli=$(command -v claude) || cli=\"$HOME/.local/bin/claude\"; exec \"$cli\" {} {}",
                     if resume { "--resume" } else { "--session-id" },
-                    quote(id)
+                    format!("{}{extra}", quote(id))
                 ))
             ));
         }
@@ -237,7 +250,7 @@ pub fn terminal_command(
             quote(parent),
             quote(&remote.cli),
             if resume { "--resume" } else { "--session-id" },
-            quote(id)
+            format!("{}{extra}", quote(id))
         )
     };
     Ok(format!(

@@ -21,6 +21,8 @@ enum Input {
 }
 struct Replies {
     tx: mpsc::SyncSender<Input>,
+    token: String,
+    events: mpsc::SyncSender<crate::notifications::Event>,
 }
 impl vt100::Callbacks for Replies {
     fn unhandled_csi(
@@ -48,6 +50,15 @@ impl vt100::Callbacks for Replies {
         let _ = self.tx.try_send(Input::Bytes(response.into_bytes()));
     }
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        if params.first().copied() == Some(b"9") {
+            if let Some(event) = params
+                .get(1)
+                .and_then(|body| crate::notifications::parse(&self.token, body))
+            {
+                let _ = self.events.try_send(event);
+            }
+            return;
+        }
         if params.get(1).copied() != Some(b"?") {
             return;
         }
@@ -70,12 +81,20 @@ pub struct Terminal {
     stop: Arc<AtomicBool>,
     error: Arc<Mutex<Option<String>>>,
     pub pid: Option<u32>,
+    events: mpsc::Receiver<crate::notifications::Event>,
 }
 fn err(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
 }
 impl Terminal {
-    pub fn launch(dir: &Path, id: &str, resume: bool, rows: u16, cols: u16) -> io::Result<Self> {
+    pub fn launch(
+        dir: &Path,
+        id: &str,
+        resume: bool,
+        rows: u16,
+        cols: u16,
+        notifications: bool,
+    ) -> io::Result<Self> {
         #[cfg(windows)]
         let cli = crate::platform::cli()?;
         #[cfg(not(windows))]
@@ -83,10 +102,14 @@ impl Terminal {
         let mut cmd = CommandBuilder::new(cli.get_program());
         cmd.args(cli.get_args());
         cmd.args([if resume { "--resume" } else { "--session-id" }, id]);
+        let token = uuid::Uuid::new_v4().to_string();
+        if notifications {
+            cmd.args(["--settings", &crate::notifications::hooks(&token, false)?]);
+        }
         cmd.cwd(dir);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        Self::spawn(cmd, rows, cols)
+        Self::spawn_with_token(cmd, rows, cols, token)
     }
     pub fn launch_remote(
         remote: &crate::ssh::Remote,
@@ -95,14 +118,27 @@ impl Terminal {
         shell: bool,
         rows: u16,
         cols: u16,
+        notifications: bool,
     ) -> io::Result<Self> {
         let mut cmd = CommandBuilder::new(crate::ssh::executable()?);
         cmd.args(crate::ssh::options(false));
         cmd.arg("--");
         cmd.arg(&remote.host);
-        cmd.arg(crate::ssh::terminal_command(remote, id, resume, shell)?);
+        let token = uuid::Uuid::new_v4().to_string();
+        let settings = if notifications && !shell {
+            Some(crate::notifications::hooks(&token, true)?)
+        } else {
+            None
+        };
+        cmd.arg(crate::ssh::terminal_command_with_settings(
+            remote,
+            id,
+            resume,
+            shell,
+            settings.as_deref(),
+        )?);
         cmd.env("TERM", "xterm-256color");
-        Self::spawn(cmd, rows, cols)
+        Self::spawn_with_token(cmd, rows, cols, token)
     }
     pub fn launch_shell(dir: &Path, rows: u16, cols: u16) -> io::Result<Self> {
         #[cfg(windows)]
@@ -123,6 +159,18 @@ impl Terminal {
         Self::spawn(cmd, rows, cols)
     }
     pub fn spawn(cmd: CommandBuilder, rows: u16, cols: u16) -> io::Result<Self> {
+        Self::spawn_with_token(cmd, rows, cols, uuid::Uuid::new_v4().to_string())
+    }
+    pub fn notifications(&self) -> Vec<crate::notifications::Event> {
+        self.events.try_iter().collect()
+    }
+    fn spawn_with_token(
+        cmd: CommandBuilder,
+        rows: u16,
+        cols: u16,
+        token: String,
+    ) -> io::Result<Self> {
+        let (events_tx, events) = mpsc::sync_channel(8);
         let pair = portable_pty::native_pty_system()
             .openpty(size(rows, cols))
             .map_err(err)?;
@@ -141,7 +189,16 @@ impl Terminal {
         let pid = child.process_id();
         let (tx, rx) = mpsc::sync_channel(64);
         let screen = Arc::new(Mutex::new(Screen {
-            parser: vt100::Parser::new_with_callbacks(rows, cols, 2000, Replies { tx: tx.clone() }),
+            parser: vt100::Parser::new_with_callbacks(
+                rows,
+                cols,
+                2000,
+                Replies {
+                    tx: tx.clone(),
+                    token,
+                    events: events_tx,
+                },
+            ),
             dirty: true,
         }));
         let alive = Arc::new(AtomicBool::new(true));
@@ -222,6 +279,7 @@ impl Terminal {
             stop,
             error,
             pid,
+            events,
         })
     }
     pub fn lifetime(&self) -> Arc<AtomicBool> {
@@ -502,7 +560,25 @@ mod tests {
     #[test]
     fn vt_sequences_wide_text_and_queries() {
         let (tx, rx) = mpsc::sync_channel(8);
-        let mut p = vt100::Parser::new_with_callbacks(6, 40, 100, Replies { tx });
+        let (events, notifications) = mpsc::sync_channel(8);
+        let mut p = vt100::Parser::new_with_callbacks(
+            6,
+            40,
+            100,
+            Replies {
+                tx,
+                token: "test".into(),
+                events,
+            },
+        );
+        p.process(b"\x1b]9;komugi:test:");
+        p.process(b"done\x07");
+        assert_eq!(
+            notifications.try_recv().unwrap(),
+            crate::notifications::Event::Done
+        );
+        p.process(b"\x1b]9;komugi:other:permission\x07");
+        assert!(notifications.try_recv().is_err());
         p.process(b"first\r\n\x1b[31mred\x1b[0m");
         assert_eq!(
             p.screen().cell(1, 0).unwrap().fgcolor(),

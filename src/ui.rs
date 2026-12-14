@@ -304,6 +304,15 @@ slint::slint! {
         callback apply-settings();
         callback reset-settings();
         callback terminal-shell();
+        in-out property <bool> notify-done:true;
+        in-out property <bool> notify-permission:true;
+        in-out property <bool> notify-background:true;
+        in-out property <bool> notification-open;
+        in property <string> notification-status;
+        callback notification-test();
+        callback notification-save();
+        callback notification-error(string);
+
         in-out property <bool> source-open;
         in-out property <bool> source-busy;
         in-out property <string> source-root;
@@ -642,6 +651,7 @@ slint::slint! {
                     HorizontalLayout { height:36px; spacing:12px;
                         Button { text:"還原預設"; clicked=>{root.reset-settings();} }
                         Button { text:"Session 來源…"; clicked=>{root.source-manage();} }
+                        Button {text:"通知…";clicked=>{root.notification-open=true;}}
                         Rectangle { horizontal-stretch:1; }
                         Button { text:"取消"; clicked=>{root.settings-open=false;} }
                         Button { text:"儲存並套用"; clicked=>{root.apply-settings();} }
@@ -721,6 +731,28 @@ slint::slint! {
                         Rectangle {horizontal-stretch:1;}
                         Button {text:"關閉";clicked=>{root.source-open=false;}}
                         Button {enabled:!root.source-busy;text:root.source-busy ? "讀取中…" : "儲存並讀取";clicked=>{root.source-save();}}
+                    }
+                }
+            }
+        }
+
+        if root.notification-open: Rectangle {
+            background:#11131888; TouchArea {}
+            Rectangle {
+                width:min(570px,root.width - 46px);height:460px;
+                background:Theme.surface;border-width:1px;border-color:Theme.line;border-radius:16px;
+                VerticalLayout {width:parent.width;height:parent.height;padding:24px;spacing:10px;
+                    Label {height:32px;text:"通知";font-size:22px;font-weight:700;}
+                    CheckBox {text:"回應完成時通知";checked <=> root.notify-done;}
+                    CheckBox {text:"等待權限確認時通知";checked <=> root.notify-permission;}
+                    CheckBox {text:"只在 App 不在前景時通知";checked <=> root.notify-background;}
+                    Label {height:56px;font-size:12px;wrap:word-wrap;color:Theme.muted;text:"支援本機與 SSH 的 App 終端。變更事件開關後，重新開啟終端即可套用。系統勿擾模式可能隱藏通知；通知不會替你允許操作。";}
+                    Label {height:36px;font-size:12px;wrap:word-wrap;text:root.notification-status;}
+                    Rectangle {vertical-stretch:1;}
+                    HorizontalLayout {height:36px;spacing:10px;
+                        Button {text:"測試通知";clicked=>{root.notification-test();}}
+                        Rectangle {horizontal-stretch:1;}
+                        Button {text:"儲存並關閉";clicked=>{root.notification-save();}}
                     }
                 }
             }

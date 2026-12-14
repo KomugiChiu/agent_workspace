@@ -89,6 +89,14 @@ def run(base):
     local_home=base/'local';local_home.mkdir()
     appdata=base/'appdata'
     env=dict(os.environ,HOME=str(local_home),XDG_DATA_HOME=str(appdata),KOMUGI_SSH_CONFIG=str(ssh_config))
+    notification_log=base/'notifications'
+    if os.environ.get('KOMUGI_TEST_NOTIFICATIONS'):
+        sink=local_home/'.local/bin/notify-send';sink.parent.mkdir(parents=True)
+        sink.write_text("#!/usr/bin/python3\nimport json,sys\nwith open("+repr(str(notification_log))+", 'a') as f:f.write(json.dumps(sys.argv[1:])+'\\n')\n")
+        sink.chmod(0o700);env['PATH']=str(sink.parent)+os.pathsep+env['PATH']
+        prefs=appdata/'nvt-agents/settings.json';prefs.parent.mkdir(parents=True)
+        prefs.write_text(json.dumps(dict(notify_background=False)))
+
     gui=sp.Popen(['target/release/komugi-agent-workspace','--terminal'],env=env)
     x=c.CDLL('libX11.so.6');t=c.CDLL('libXtst.so.6')
     x.XOpenDisplay.restype=c.c_void_p;d=c.c_void_p(x.XOpenDisplay(None))
@@ -156,6 +164,12 @@ def run(base):
         for k in ['slash',*'usage','Return']:key(k)
         wait_for(lambda:'/usage' in file.read_text())
         snap('usage')
+        if os.environ.get('KOMUGI_TEST_NOTIFICATIONS'):
+            for signum,title in [(signal.SIGUSR1,'回應完成'),(signal.SIGUSR2,'等待權限確認')]:
+                os.kill(first['pid'],signum)
+                wait_for(lambda:notification_log.exists() and any(title in json.loads(l)[-2] for l in notification_log.read_text().splitlines()))
+            print('PASS remote Stop and permission events over SSH PTY, local notification dispatch')
+
         store=appdata/'nvt-agents/remote-projects.json'
         data=json.loads(store.read_text())
         assert data[0]['host']=='oaalnx40' and data[0]['path']==str(project)
