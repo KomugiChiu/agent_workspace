@@ -6,6 +6,22 @@ Ubuntu 24.04 x86_64。Rust + Slint 1.19.1、winit X11、Software Renderer。使�
 
 為相容既有使用者，資料目錄仍沿用 nvt-agents。
 
+## Windows ConPTY 終端版本
+
+Windows 預設使用左側 Project／Session 清單和右側互動終端。點選既有對話會 Resume，已開啟的終端可在分頁間切換，關閉分頁保留 Claude 對話紀錄。`/usage` 等指令由原版 CLI 處理。詳見 [Windows 操作與驗證範圍](WINDOWS.md)。
+
+![Ubuntu PTY 下的官方 Claude CLI /usage 畫面](preview-terminal.png)
+
+[終端傳輸與 VT 畫面解析](src/terminal.rs) 使用 portable-pty（Windows ConPTY）及 vt100，畫面由 Slint Software Renderer 繪製。Windows Job Object 會在關閉終端時清理 CLI 及工具子程序。Ubuntu 可加上 `--terminal` 使用 Unix PTY，離線 demo 和原本 Ubuntu 聊天模式仍可執行。
+
+```sh
+cargo test --release --locked -- --test-threads=1
+python3 tests/terminal_ui.py
+python3 tests/terminal_claude.py
+```
+
+前者以隔離 CLI fixture 驗證實際 PTY、並行與關閉恢復；後者用官方 CLI 和隔離本機模型端點驗證互動式續聊。兩者都需要 Xephyr、xauth、xwininfo、xwd、ffmpeg 及 libXtst。尚未在原生 Windows 完成互動實測，Wine 限制見 Windows 指南。下方 SDK 聊天模式與記憶體資料保留作歷史參考。
+
 ## Windows x64
 
 [Windows 測試指南](WINDOWS.md)。建置後的可攜式 ZIP 位於 `dist/komugi-agent-workspace-windows-x64.zip`。

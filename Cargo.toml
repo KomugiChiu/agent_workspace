@@ -4,9 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+vt100 = "0.16"
+portable-pty = "0.9"
 notify = { version = "8", default-features = false }
 serde_json = "1"
-uuid = "1"
+uuid = { version = "1", features = ["v4"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit-x11", "renderer-software"] }
 
@@ -20,3 +22,4 @@ heap-probe = []
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.15", default-features = false }
 dunce = "1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

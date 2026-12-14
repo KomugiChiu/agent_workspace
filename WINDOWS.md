@@ -1,56 +1,68 @@
-# komugi agent workspace · Windows x64 測試版
+# komugi agent workspace · Windows x64 ConPTY 測試版
 
-目標為 Windows 10/11 x64。這是未簽章的可攜式測試程式。解壓縮後執行 komugi-agent-workspace.exe。套件沒有內附 Claude CLI、登入憑證或模型。正常使用不需要安裝 Rust、MinGW 或 Wine。
+這版左側保留 Project／Session 清單，右側改為 ConPTY 互動終端。使用 Windows 原生 Claude CLI，建議 Windows 10 22H2／Windows 11 x64。免安裝、未簽章，無需額外安裝 Rust、MinGW 或 Wine。套件沒有內附 Claude CLI 或憑證。
 
-## 快速測試
+## 開始使用
 
-1. 在 Windows 原生 PowerShell 檢查 Claude CLI。請使用與平時相同的 Windows 帳戶及環境。
+先在平常使用的 Windows PowerShell 確認 CLI 可用與驗證狀態。
 
 ```powershell
 claude --version
 claude auth status
 ```
 
-如需 Claude 帳號登入，可執行 `claude auth login`。若使用其他驗證方式，沿用原本可在 Terminal 工作的設定。
-
-2. 在解壓縮目錄開啟 PowerShell。將範例路徑換成已信任、曾在 Windows Claude CLI 使用的專案。
+若需要帳號登入，使用原本 CLI 的登入方式。從解壓縮目錄執行。
 
 ```powershell
 .\komugi-agent-workspace.exe --dark --project "C:\work\my project"
 ```
 
-也可直接雙擊 EXE，在左側選「開啟專案…」。只測 GUI 可使用 `--demo`。
+也可直接雙擊 EXE，再按「開啟專案…」。只有實際開啟的對話才啟動 CLI。點既有對話會以對應專案的 cwd 執行互動式 `claude --resume <session-id>`；新對話用 `--session-id <new-uuid>`。CLI 可能顯示首次設定、信任目錄或登入提示，直接在終端內操作。從未送出訊息的空白對話可能尚未產生 Claude 的 JSONL 紀錄。
 
-3. 檢查標題列的工作目錄與側欄歷史，選擇測試用對話並傳送訊息。App 使用原本的 session ID 續聊。請勿從兩處同時傳送至同一個 session。實際請求可能產生用量。
-4. 等回覆完成後，在另一個 PowerShell 以相同工作目錄執行 `claude --resume`。選擇同一對話，確認 GUI 在 CLI 寫入紀錄後自動更新。
-5. 在專用測試目錄，從 GUI 請 Claude 寫入新的測試檔，檢查收到的工具參數。可先拒絕，再請求一次並選「僅允許這次」。已被原設定允許或禁止的工具可能不會詢問。獨立 Terminal 啟動的任務仍由原 Terminal 確認。
+## 分頁與關閉
 
-## 找不到 CLI 或 Session
+- 點左側對話或右側分頁切換。已開啟的 Session 繼續使用原程序，背景任務和輸出持續處理。分頁列可水平捲動，左側仍能切換到全部對話。
+- 分頁「×」會停止該 CLI 程序及其工具子程序，保留已由 CLI 儲存的對話。正在執行的任務也會被停止，已完成的檔案修改不會復原。
+- 按「重新開啟」或再點同一個對話即可 Resume。若 CLI 自行退出，會保留最後畫面及退出狀態，關閉並重新開啟可繼續。
+- 關閉整個 App 會停止所有由 App 管理的終端程序。外部 PowerShell／Windows Terminal 的程序不受影響。
+- 請避免從兩處同時向同一個 session 傳送訊息。外部 Terminal 的既有對話仍可掃描到，但此版不會接管外部正在執行的程序或鏡像該終端的即時畫面。
+- 對話列右鍵可隱藏或還原，側欄空白處右鍵可切換是否顯示隱藏紀錄。
 
-- 本版呼叫 Windows 原生 CLI，未整合 WSL 的 Linux CLI 或 Linux 對話目錄。預設讀取 `%USERPROFILE%\.claude\projects`，若已有 `CLAUDE_CONFIG_DIR`，則讀取該目錄下的 projects。請選擇建立對話時的實際工作目錄。
-- 程式會尋找使用者的 .local\bin、PATH、常見 npm 全域安裝位置。若有多個版本或自訂路徑，可在同一 PowerShell 明確指定原生 EXE，請換成實際位置。
+## 鍵盤與文字
+
+直接點右側終端輸入。Enter、方向鍵、Tab、Escape、Ctrl+C 等交給 CLI 處理。Shift+Enter 以 Escape+Enter 傳入。模型、effort、權限和用量由 Claude 自己的 `/model`、`/effort`、`/permissions`、`/usage` 介面操作。App 不替 CLI 自動選擇或批准。
+
+Ctrl+V 貼上，若 CLI 開啟 bracketed paste 則使用該協定。中文輸入使用 Slint 的文字輸入元件接收提交文字，原生 Windows IME 仍待實機測試。拖曳側欄或調整視窗會變更終端行列數。
+
+滑鼠滾輪或 Shift+PageUp／PageDown 回看，保留最多 2,000 行終端捲動紀錄，這不會截短 Claude 的對話檔。「回到最新」返回輸入畫面。「選取／複製」或 Ctrl+Shift+C 開啟目前畫面文字快照，可以拖曳選取並 Ctrl+C，之後按「返回輸入」。選取快照期間 CLI 繼續在背景執行。
+
+目前提供基本 VT／ANSI 顏色、游標、清屏、替代畫面及中文寬字元，不是完整 Windows Terminal。CLI 選單建議用鍵盤操作，尚未實作應用程式滑鼠回報、圖片協定或完整功能鍵編碼。終端本身固定使用深色底，App 側欄可以切換深淺色。
+
+## CLI 與資料位置
+
+沿用目前使用者的 CLI 環境、模型、權限及專案設定。預設 Session 位置為 `%USERPROFILE%\.claude\projects`，若已設定 `CLAUDE_CONFIG_DIR`，則讀取該資料夾的 projects。本版未整合 WSL CLI。
+
+依序尋找 .local\bin、PATH 和常見 npm 安裝位置。若有多個版本，可在同一個 PowerShell 指定原生 EXE 的絕對路徑。
 
 ```powershell
-Get-Command claude -All
 $env:KOMUGI_CLAUDE_EXE = "C:\tools\claude.exe"
 .\komugi-agent-workspace.exe --project "C:\work\my project"
 ```
 
-- `KOMUGI_CLAUDE_EXE` 必須是 EXE 的絕對路徑，不能指定 .cmd 或 .ps1。如果依賴 Shell 環境變數，請從同一 PowerShell 啟動 App。
-- GUI 自己的專案清單放在 `%LOCALAPPDATA%\komugi-agent-workspace\projects.json`，獨立聊天的工作目錄是同層的 chats。設定與對話仍由 Claude CLI 管理。
-- 可用 `Get-FileHash .\komugi-agent-workspace.exe -Algorithm SHA256` 比對 SHA256SUMS.txt。
+App 的 projects.json、hidden.json 和獨立對話工作目錄 chats 位於 `%LOCALAPPDATA%\komugi-agent-workspace`。若依賴 Shell 環境變數，從同一個 PowerShell 啟動。
 
-## 驗證範圍
+## 驗證範圍與測試順序
 
-由 Ubuntu 交叉編譯，已在隔離 Wine 9 環境以官方 Windows Claude Code 2.1.346 和本機測試模型端點驗證啟動、中文路徑、載入歷史、續聊、設定繼承、Terminal 同步、拒絕與單次授權。Wine 的原生選擇器視窗顯示黑色，建議先用 --project。尚未在原生 Windows 或 Anthropic 雲端實測。
+Windows EXE 已由 Ubuntu 交叉編譯，PE32+ x64、GUI 子系統、DLL 匯入表和 ZIP／SHA256 已檢查。Linux 真實 PTY 已驗證兩個 CLI 程序、背景輸出、切換不重啟、Resize、關閉保留 JSONL、以同一 ID Resume，以及退出 App 清理子程序。另用官方 Claude CLI 2.1.346 搭配隔離本機模型端點驗證互動式續聊與原生 /usage 畫面。
 
+若 ConPTY 在實機上出現問題，可以加上 `--chat-ui` 暫時使用先前的結構化聊天介面，保留相同 Session 紀錄。
 
-## 模型、權限與隱藏對話
+本次 Wine 9 能建立 ConPTY 和子程序，但測試子程序立即讀到輸入結束，未能驗證 Windows 互動輸入輸出。這不等同於原生 Windows 測試通過。建議實機依序測試一個 Session 的 /usage、中文輸入、第二個 Session 背景執行、切回第一個、關閉第二個、重新開啟和視窗縮放。
 
-對話上方選單可選 CLI 預設模型或 sonnet / opus / haiku，以及 CLI 預設 effort 或 low / medium / high / xhigh / max。選擇從下一次傳送開始生效，本次 App 關閉後恢復 CLI 設定。模型及 effort 是否支援由安裝的 CLI 和帳號決定。
+每個已開啟的 CLI 都會常駐並占用自己的記憶體。關閉不使用的終端可降低用量。之前 SDK 模式的記憶體數據不適用於這個版本。
 
-權限選單可沿用 CLI、手動確認、自動編輯、Claude Auto 或 Plan。自動編輯使用 acceptEdits，Claude Auto 使用 CLI 的 auto 模式。Auto 的帳號、模型限制及錯誤由 CLI 回傳，不會由 GUI 自行略過權限。相關語意見 [Claude Code 權限文件](https://code.claude.com/docs/en/permissions)。
+```powershell
+Get-FileHash .\komugi-agent-workspace.exe -Algorithm SHA256
+```
 
-「隱藏／還原」作用於目前已保存的對話，「包含隱藏」可找回被隱藏的紀錄後再還原。這版提供可還原的隱藏功能，原始 JSONL 保留。隱藏名單存於 App 資料目錄的 hidden.json。
-
-修正 App 重啟載入 Project 時未掃描 Sessions 的問題，並以 JSONL 內的 cwd 確認專案，避免 CLI 編碼目錄變動導致找不到紀錄。尚未送出的空白對話與草稿仍只保留在記憶體。
+可將結果與 SHA256SUMS.txt 比對。ZIP／EXE 保留在本機，不納入 Git。

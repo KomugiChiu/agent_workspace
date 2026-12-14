@@ -3,6 +3,7 @@ mod claude;
 #[cfg(feature = "heap-probe")]
 mod heap_probe;
 mod platform;
+mod terminal;
 mod watch;
 use claude::Event;
 use std::{
@@ -107,6 +108,9 @@ impl Drop for Job {
     }
 }
 struct State {
+    terminal_mode: bool,
+    closing_terminals: std::collections::HashMap<usize, Arc<AtomicBool>>,
+    terminals: std::collections::HashMap<usize, terminal::Terminal>,
     projects: Vec<Project>,
     chats: Vec<Chat>,
     current: usize,
@@ -115,9 +119,131 @@ struct State {
     hidden: std::collections::HashSet<String>,
 }
 impl State {
+    fn terminal_tabs(&self, app: &App) {
+        let mut ids = self.terminals.keys().copied().collect::<Vec<_>>();
+        ids.sort_unstable();
+        let tabs = ids
+            .into_iter()
+            .map(|id| ui::TermTab {
+                id: id as i32,
+                active: id == self.current,
+                title: format!(
+                    "{} {}",
+                    if self.terminals[&id].alive() {
+                        "●"
+                    } else {
+                        "○"
+                    },
+                    self.chats[id].title
+                )
+                .into(),
+            })
+            .collect::<Vec<_>>();
+        app.set_terminal_tabs(tabs.as_slice().into());
+    }
+    fn terminal_open(&mut self, app: &App) {
+        if !self.terminal_mode {
+            return;
+        }
+        let i = self.current;
+        if self
+            .closing_terminals
+            .get(&i)
+            .is_some_and(|alive| alive.load(Ordering::Relaxed))
+        {
+            app.set_terminal_status("終端正在關閉，請稍後再開啟".into());
+            return;
+        }
+        self.closing_terminals.remove(&i);
+        if self.terminals.contains_key(&i) {
+            self.terminal_frame(app, true);
+            app.invoke_focus_terminal();
+            return;
+        }
+        let c = &mut self.chats[i];
+        let dir = &self.projects[c.group].dir;
+        if c.group == 0
+            && let Err(e) = fs::create_dir_all(dir)
+        {
+            app.set_terminal_status(e.to_string().into());
+            return;
+        }
+        let resume = c.id.is_some() && c.file.as_ref().is_some_and(|f| f.is_file());
+        let id =
+            c.id.clone()
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let (r, k) = terminal_size(app);
+        match terminal::Terminal::launch(dir, &id, resume, r, k) {
+            Ok(term) => {
+                c.id = Some(id);
+                self.terminals.insert(i, term);
+                self.terminal_tabs(app);
+                self.terminal_frame(app, true);
+                self.sidebar(app);
+                app.invoke_focus_terminal();
+            }
+            Err(e) => {
+                app.set_terminal_status(format!("無法開啟終端：{e}").into());
+            }
+        }
+    }
+    fn terminal_frame(&self, app: &App, force: bool) {
+        let Some(term) = self.terminals.get(&self.current) else {
+            if !force {
+                return;
+            }
+            app.set_terminal_connected(false);
+            app.set_terminal_cursor_visible(false);
+            app.set_terminal_cells(Default::default());
+            app.set_terminal_text("".into());
+            app.set_terminal_status("終端已關閉，對話紀錄仍保留。按「重新開啟」繼續。".into());
+            return;
+        };
+        if app.get_terminal_connected() != term.alive() {
+            self.terminal_tabs(app);
+            self.sidebar(app);
+        }
+        app.set_terminal_connected(term.alive());
+        app.set_terminal_status(
+            term.status()
+                .unwrap_or_else(|| {
+                    format!(
+                        "PID {} · Ctrl+C 中斷 · Ctrl+V 貼上 · Shift+PageUp 回看",
+                        term.pid.unwrap_or(0)
+                    )
+                })
+                .into(),
+        );
+        if let Some(frame) = term.frame(force) {
+            app.set_terminal_cells(frame.cells.as_slice().into());
+            app.set_terminal_text(frame.text.into());
+            app.set_terminal_cursor_row(frame.cursor.0 as i32);
+            app.set_terminal_cursor_col(frame.cursor.1 as i32);
+            app.set_terminal_cursor_visible(frame.cursor_visible);
+            if frame.scrollback > 0 {
+                app.set_terminal_status(
+                    format!("回看 {} 行 · 按「回到最新」繼續輸入", frame.scrollback).into(),
+                )
+            }
+        }
+    }
+    fn terminal_close(&mut self, app: &App, id: usize) {
+        if let Some(term) = self.terminals.remove(&id) {
+            self.closing_terminals.insert(id, term.lifetime());
+            drop(term);
+        }
+        if id == self.current {
+            self.terminal_frame(app, true)
+        }
+        self.terminal_tabs(app);
+        self.sidebar(app);
+    }
     fn live() -> Self {
         let dir = claude::data().join("chats");
         let mut state = Self {
+            terminal_mode: false,
+            closing_terminals: Default::default(),
+            terminals: Default::default(),
             projects: vec![Project { dir, open: true }],
             chats: vec![Chat::new(0, "新對話", vec![])],
             current: 0,
@@ -262,7 +388,9 @@ impl State {
                     continue;
                 }
                 rows.push(Entry {
-                    title: if c.id.as_ref().is_some_and(|id| self.hidden.contains(id)) {
+                    title: if self.terminals.contains_key(&i) {
+                        format!("● {}", c.title).into()
+                    } else if c.id.as_ref().is_some_and(|id| self.hidden.contains(id)) {
                         format!("(隱藏) {}", c.title).into()
                     } else {
                         c.title.clone()
@@ -288,7 +416,9 @@ impl State {
         }
         self.current = i;
         let c = &mut self.chats[i];
-        if let Some(path) = &c.file {
+        if !self.terminal_mode
+            && let Some(path) = &c.file
+        {
             c.cursor = Default::default();
             match c.cursor.read(path) {
                 Ok(rows) => {
@@ -311,7 +441,15 @@ impl State {
         app.set_in_project(g != 0);
         app.set_location(self.projects[g].dir.to_string_lossy().as_ref().into());
         self.sidebar(app);
-        scroll_end(app);
+        if self.terminal_mode {
+            if let Some(t) = self.terminals.get(&i) {
+                let (r, c) = terminal_size(app);
+                let _ = t.resize(r, c);
+            }
+            self.terminal_open(app);
+        } else {
+            scroll_end(app);
+        }
     }
     fn changed(&mut self, app: &App, path: &Path) -> io::Result<()> {
         let all = path.as_os_str().is_empty();
@@ -319,7 +457,7 @@ impl State {
         let group = self.chats[active].group;
         let current = all || self.chats[active].file.as_deref() == Some(path);
         let mut title_changed = false;
-        if current && self.job.is_none() {
+        if current && self.job.is_none() && !self.terminal_mode {
             let chat = &mut self.chats[active];
             if let Some(file) = &chat.file {
                 if !file.exists() {
@@ -349,7 +487,7 @@ impl State {
         if !all && !path.exists() {
             self.sidebar(app);
         }
-        if !current || all {
+        if !current || all || self.terminal_mode {
             for g in 0..self.projects.len() {
                 if !self.projects[g].open || (self.job.is_some() && g == group) {
                     continue;
@@ -361,13 +499,14 @@ impl State {
                     && path.is_file()
                     && let Some((_, item)) = claude::inspect(path, dir)?
                 {
-                    if let Some(c) = self
-                        .chats
-                        .iter_mut()
-                        .find(|c| c.group == g && c.file.as_deref() == Some(path))
-                    {
+                    if let Some(c) = self.chats.iter_mut().find(|c| {
+                        c.group == g
+                            && (c.file.as_deref() == Some(path)
+                                || c.id.as_deref() == Some(item.id.as_str()))
+                    }) {
                         title_changed = c.title != item.title;
                         c.title = item.title.into();
+                        c.file = Some(item.file);
                     } else {
                         let mut c = Chat::new(g, &item.title, vec![]);
                         c.id = Some(item.id);
@@ -378,7 +517,8 @@ impl State {
             }
         }
         let c = &self.chats[active];
-        if self.job.is_none()
+        if !self.terminal_mode
+            && self.job.is_none()
             && group != 0
             && c.id.is_none()
             && c.messages.row_count() == 0
@@ -388,6 +528,10 @@ impl State {
             self.switch(app, i);
         } else if before != self.chats.len() || all || title_changed {
             self.sidebar(app);
+        }
+        if self.terminal_mode {
+            self.terminal_tabs(app);
+            app.set_heading(self.chats[active].title.clone());
         }
         Ok(())
     }
@@ -620,6 +764,9 @@ impl State {
         }
         Self {
             chats,
+            terminal_mode: false,
+            closing_terminals: Default::default(),
+            terminals: Default::default(),
             projects: ["", "linux-kernel", "u-boot", "rootfs"]
                 .into_iter()
                 .map(|s| Project {
@@ -646,6 +793,12 @@ fn scroll_end(app: &App) {
     });
 }
 
+fn terminal_size(app: &App) -> (u16, u16) {
+    (
+        app.get_terminal_rows().clamp(6, 200) as u16,
+        app.get_terminal_cols().clamp(20, 400) as u16,
+    )
+}
 fn main() -> Result<(), slint::PlatformError> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
@@ -682,7 +835,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.set_dark(std::env::args().any(|s| s == "--dark"));
     let scenario = std::env::args()
         .skip(1)
-        .find(|s| s != "--dark")
+        .find(|s| s != "--dark" && s != "--terminal" && s != "--chat-ui")
         .unwrap_or_default();
     let demo = matches!(scenario.as_str(), "--demo" | "--empty" | "--long");
     app.set_demo(demo);
@@ -721,7 +874,90 @@ fn main() -> Result<(), slint::PlatformError> {
             app.set_notice("請指定 --project 資料夾".into())
         }
     }
+    state.terminal_mode = !demo
+        && !std::env::args().any(|a| a == "--chat-ui")
+        && (cfg!(windows) || std::env::args().any(|a| a == "--terminal"));
+    app.set_terminal_mode(state.terminal_mode);
+    if state.terminal_mode {
+        if scenario == "--project" {
+            state.terminal_open(&app)
+        } else {
+            state.terminal_frame(&app, true)
+        }
+    }
     let state = Rc::new(RefCell::new(state));
+    let weak = app.as_weak();
+    let s = state.clone();
+    app.on_terminal_write(move |text, paste| {
+        let a = weak.unwrap();
+        let state = s.borrow();
+        if let Some(t) = state.terminals.get(&state.current)
+            && let Err(e) = t.write(&text, paste)
+        {
+            a.set_terminal_status(e.to_string().into())
+        }
+    });
+    let weak = app.as_weak();
+    let s = state.clone();
+    app.on_terminal_key(move |key, c, alt, shift| {
+        let a = weak.unwrap();
+        let state = s.borrow();
+        if let Some(t) = state.terminals.get(&state.current)
+            && let Err(e) = t.key(&key, c, alt, shift)
+        {
+            a.set_terminal_status(e.to_string().into())
+        }
+    });
+    let weak = app.as_weak();
+    let s = state.clone();
+    app.on_terminal_scroll(move |delta| {
+        let state = s.borrow();
+        if let Some(t) = state.terminals.get(&state.current) {
+            t.scroll(delta);
+            state.terminal_frame(&weak.unwrap(), true);
+        }
+    });
+    let weak = app.as_weak();
+    let s = state.clone();
+    app.on_terminal_resize(move |_, _| {
+        let a = weak.unwrap();
+        let state = s.borrow();
+        let (r, c) = terminal_size(&a);
+        if let Some(t) = state.terminals.get(&state.current) {
+            let _ = t.resize(r, c);
+        }
+    });
+    let weak = app.as_weak();
+    let s = state.clone();
+    app.on_terminal_close(move |id| s.borrow_mut().terminal_close(&weak.unwrap(), id as usize));
+    let weak = app.as_weak();
+    let s = state.clone();
+    app.on_terminal_open(move || {
+        let a = weak.unwrap();
+        let mut state = s.borrow_mut();
+        let i = state.current;
+        if state.terminals.get(&i).is_some_and(|t| !t.alive()) {
+            state.terminals.remove(&i);
+        }
+        let g = state.chats[i].group;
+        let _ = state.sync(g);
+        state.terminal_open(&a);
+    });
+    let terminal_timer = slint::Timer::default();
+    if state.borrow().terminal_mode {
+        let weak = app.as_weak();
+        let s = state.clone();
+        terminal_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(40),
+            move || {
+                if let Some(a) = weak.upgrade() {
+                    let state = s.borrow();
+                    state.terminal_frame(&a, false);
+                }
+            },
+        );
+    }
     let s = state.clone();
     let weak = app.as_weak();
     app.on_filter(move || s.borrow().sidebar(&weak.unwrap()));
@@ -759,6 +995,39 @@ fn main() -> Result<(), slint::PlatformError> {
         } else {
             state.sidebar(&app)
         }
+    });
+    let s = state.clone();
+    let weak = app.as_weak();
+    app.on_hide_session(move |i| {
+        let a = weak.unwrap();
+        let mut state = s.borrow_mut();
+        if i < 0 || i as usize >= state.chats.len() || state.job.is_some() {
+            return;
+        }
+        let Some(id) = state.chats[i as usize].id.clone() else {
+            return;
+        };
+        let previously_hidden = state.hidden.remove(&id);
+        if !previously_hidden {
+            state.hidden.insert(id.clone());
+        }
+        let result = (|| -> io::Result<()> {
+            fs::create_dir_all(claude::data())?;
+            fs::write(
+                claude::data().join("hidden.json"),
+                serde_json::to_vec(&state.hidden)?,
+            )?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            if previously_hidden {
+                state.hidden.insert(id);
+            } else {
+                state.hidden.remove(&id);
+            }
+            a.set_notice(e.to_string().into());
+        }
+        state.sidebar(&a);
     });
     let weak = app.as_weak();
     let s = state.clone();
@@ -901,6 +1170,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     let result = app.run();
     state.borrow_mut().job = None;
+    state.borrow_mut().terminals.clear();
     result
 }
 

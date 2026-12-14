@@ -316,7 +316,7 @@ pub enum Event {
 }
 
 #[cfg(not(windows))]
-fn executable() -> PathBuf {
+pub fn executable() -> PathBuf {
     let local = home().join(".local/bin/claude");
     if local.is_file() {
         return local;

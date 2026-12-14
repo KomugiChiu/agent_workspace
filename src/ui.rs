@@ -16,6 +16,141 @@ slint::slint! {
         out property <color> sidebar: dark ? #1c1d1c : #f5f4ef;
         out property <color> accent: dark ? #f5a688 : #983c24;
     }
+    export struct TermCell { text:string, row:int, col:int, span:int, fg:color, bg:color, bold:bool, italic:bool, underline:bool }
+    export struct TermTab { title:string, id:int, active:bool }
+    component TerminalView inherits Rectangle {
+        in property <[TermCell]> cells;
+        in property <bool> cursor-visible;
+        in property <int> cursor-row;
+        in property <int> cursor-col;
+        in property <string> snapshot;
+        in property <string> status;
+        in property <string> mono;
+        in property <bool> connected;
+        in-out property <bool> selecting;
+        private property <string> selection-text;
+        changed selecting=>{if self.selecting {self.selection-text=self.snapshot;}}
+        in property <[TermTab]> tabs;
+        callback choose(int);
+        callback close(int);
+        callback reopen();
+        callback typed(string,bool);
+        callback key(string,bool,bool,bool);
+        callback scroll(int);
+        callback geometry(int,int);
+        background: #181918;
+        clip: true;
+        private property <string> input;
+        private property <bool> pasting;
+        property <length> cw: metric.preferred-width;
+        property <length> ch: metric.preferred-height + 2px;
+        property <int> columns: max(20, floor((self.width - 20px) / cw));
+        property <int> lines: max(6, floor((self.height - 83px) / ch));
+        changed columns=>{root.geometry(root.lines,root.columns);}
+        changed lines=>{root.geometry(root.lines,root.columns);}
+        metric := Text { visible: false; font-family: root.mono; font-size: 14px; text:"M"; }
+        Flickable {
+            x: 8px; y: 5px; height: 29px; width:parent.width - 16px;
+            content-width:max(self.width,root.tabs.length * 151px);
+            content-height:self.height;
+            HorizontalLayout {
+                x:0; y:0; height:29px; width:root.tabs.length * 151px; spacing:6px;
+            for tab in root.tabs: Rectangle {
+                width: 145px; border-radius: 5px; background: tab.active ? #42453f : #292c28;
+                Text { x: 8px; width: 108px; color: #e4e6de; text: tab.title; overflow: elide; vertical-alignment: center; font-size: 12px; }
+                TouchArea { width: parent.width - 23px; clicked=>{root.selecting=false;root.choose(tab.id);entry.focus();} }
+                Rectangle { x: parent.width - 23px; width: 23px;
+                    Text { text:"×"; color:#c8c9c4; horizontal-alignment:center; vertical-alignment:center; }
+                    TouchArea { clicked=>{root.close(tab.id);} }
+                }
+            }
+        }
+        }
+        Text { x: 10px; y: 37px; height: 24px; width: parent.width - 256px; color:#b1b7a9; font-size: 12px; text:root.status; overflow:elide; vertical-alignment:center; }
+        HorizontalLayout { x: parent.width - 244px; y: 36px; height: 26px; spacing: 5px;
+            Rectangle { width: 71px; background:#30342d; border-radius:4px;
+                Text { text:root.selecting ? "返回輸入" : "選取／複製"; color:#e0e4db; vertical-alignment:center; horizontal-alignment:center; font-size:11px; }
+                TouchArea { clicked=>{root.selecting=!root.selecting;if root.selecting {copy.focus();} else {entry.focus();}} }
+            }
+            Rectangle { width: 65px; background:#30342d; border-radius:4px;
+                Text { text:"回到最新"; color:#e0e4db; vertical-alignment:center; horizontal-alignment:center; font-size:11px; }
+                TouchArea { clicked=>{root.scroll(-2147483647);root.selecting=false;entry.focus();} }
+            }
+            Rectangle { width: 85px; background:#30342d; border-radius:4px;
+                Text { text:root.connected ? "終端執行中" : "重新開啟"; color:#e0e4db; vertical-alignment:center; horizontal-alignment:center; font-size:11px; }
+                TouchArea { enabled:!root.connected; clicked=>{root.reopen();entry.focus();} }
+            }
+        }
+        grid := Rectangle {
+            x: 10px; y: 69px; width: parent.width - 20px; height: parent.height - 78px; clip:true;
+            if !root.selecting: Rectangle {
+                for cell in root.cells: Rectangle {
+                    x: cell.col * root.cw; y: cell.row * root.ch; width: cell.span * root.cw; height: root.ch;
+                    background: cell.bg;
+                    Text { text:cell.text; color:cell.fg; font-family:root.mono; font-size:14px; font-weight:cell.bold ? 700 : 400; font-italic:cell.italic; vertical-alignment:center; }
+                    if cell.underline: Rectangle { y: parent.height - 2px; height:1px; background:cell.fg; }
+                }
+                if root.cursor-visible: Rectangle { x:root.cursor-col * root.cw; y:root.cursor-row * root.ch; width:root.cw; height:root.ch; border-width:1px; border-color:#dedfd7; background:transparent; }
+            }
+            entry := TextInput {
+                // A real text input handles IME composition and clipboard. Committed
+                // text is forwarded to PTY; escape keys bypass the editor.
+                x: min(root.cursor-col * root.cw,parent.width - root.cw);
+                y: min(root.cursor-row * root.ch,parent.height - root.ch);
+                width: max(root.cw,parent.width - self.x); height: root.ch; color:transparent;
+                selection-background-color:transparent; font-family:root.mono;
+                enabled: !root.selecting && root.connected;
+                text <=> root.input; single-line:false;
+                edited=>{
+                    if root.input != "" {root.typed(root.input,root.pasting);root.input="";root.pasting=false;}
+                }
+                key-pressed(e)=>{
+                    if root.selecting {return reject;}
+                    if (e.modifiers.control && (e.text=="V" || e.text=="v")) {
+                        root.pasting=true;self.paste();return accept;
+                    }
+                    if e.modifiers.control && e.modifiers.shift && (e.text=="C" || e.text=="c") {
+                        root.selecting=true;copy.focus();return accept;
+                    }
+                    if e.text==Key.Return {root.key("Enter",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.Backspace {root.key("Backspace",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.Escape {root.key("Escape",false,false,false);return accept;}
+                    if e.text==Key.Tab {root.key("Tab",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.UpArrow {root.key("Up",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.DownArrow {root.key("Down",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.LeftArrow {root.key("Left",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.RightArrow {root.key("Right",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.Home {root.key("Home",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.End {root.key("End",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.Delete {root.key("Delete",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.PageUp {root.key("PageUp",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.PageDown {root.key("PageDown",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.F1 {root.key("F1",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.F2 {root.key("F2",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.F3 {root.key("F3",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.F4 {root.key("F4",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.F5 {root.key("F5",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.F6 {root.key("F6",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.F7 {root.key("F7",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.F8 {root.key("F8",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.F9 {root.key("F9",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.F10 {root.key("F10",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.F11 {root.key("F11",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.text==Key.F12 {root.key("F12",e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    if e.modifiers.control || e.modifiers.alt {root.key(e.text,e.modifiers.control,e.modifiers.alt,e.modifiers.shift);return accept;}
+                    return reject;
+                }
+            }
+            TouchArea {
+                enabled:!root.selecting;
+                mouse-cursor:text;
+                clicked=>{entry.focus();}
+                scroll-event(e)=>{if e.delta-y==0px {return reject;} root.scroll(e.delta-y>0px ? 3 : -3);return accept;}
+            }
+            copy := TextInput { visible:root.selecting; enabled:root.selecting; text:root.selection-text; read-only:true; single-line:false; wrap:no-wrap; color:#ededE8; font-family:root.mono; font-size:14px; vertical-alignment:top; selection-background-color:#7c4634; }
+        }
+        public function focus-terminal(){root.selecting=false;entry.focus();}
+    }
     component Label inherits Text {
         color: Theme.ink;
         font-size: 15px;
@@ -100,6 +235,24 @@ slint::slint! {
         init => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
         changed dark => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
         in property <string> actual-model;
+        in property <bool> terminal-mode;
+        in property <[TermCell]> terminal-cells;
+        in property <[TermTab]> terminal-tabs;
+        in property <string> terminal-text;
+        in property <string> terminal-status;
+        in property <bool> terminal-connected;
+        in property <bool> terminal-cursor-visible;
+        in property <int> terminal-cursor-row;
+        in property <int> terminal-cursor-col;
+        callback terminal-write(string,bool);
+        callback terminal-key(string,bool,bool,bool);
+        callback terminal-resize(int,int);
+        callback terminal-scroll(int);
+        callback terminal-close(int);
+        callback terminal-open();
+        in-out property <int> terminal-rows: 30;
+        in-out property <int> terminal-cols: 90;
+        public function focus-terminal(){term.focus-terminal();}
         title: "komugi agent workspace";
         preferred-width: 1120px; preferred-height: 760px;
         min-width: 860px; min-height: 620px;
@@ -114,6 +267,7 @@ slint::slint! {
         callback create(bool);
         callback send();
         callback hide-chat();
+        callback hide-session(int);
         callback filter();
         in-out property <bool> show-hidden;
         in-out property <string> model-choice;
@@ -141,6 +295,9 @@ slint::slint! {
 
         side := Rectangle { x: 0;
             width: min(side-width, root.width - 510px); background: Theme.sidebar;
+            ContextMenuArea {
+                Menu { MenuItem { title:"顯示／隱藏所有已隱藏對話"; activated=>{root.show-hidden=!root.show-hidden;root.filter();} } }
+            }
             Mark { x: 21px; y: 21px; width: 32px; height: 32px; }
             Label { x: 64px; y: 12px; height: 27px; text: "komugi"; font-weight: 700; font-size: 20px; }
             Label { x: 64px; y: 39px; height: 21px; text: "agent workspace"; color: Theme.muted; font-size: 14px; }
@@ -185,6 +342,13 @@ slint::slint! {
                         }
                         if row.group: Label { x: parent.width - 25px; text: row.expanded ? "−" : "+"; }
                         hit := TouchArea { clicked => { if row.id != -1 { root.select(row.id); } } }
+                        if row.id >= 0: ContextMenuArea {
+                            Menu {
+                                MenuItem { title: "隱藏／還原對話"; enabled: !root.busy; activated=>{root.hide-session(row.id);} }
+                                MenuItem { title: "顯示／隱藏所有已隱藏對話"; activated=>{root.show-hidden=!root.show-hidden;root.filter();} }
+                            }
+                        }
+
                     }
                 }
             }
@@ -210,7 +374,7 @@ slint::slint! {
                 Label { text: "＋ 專案內對話"; font-size: 13px; horizontal-alignment: center; }
                 add := TouchArea { clicked => { root.create(true); } }
             }
-            HorizontalLayout {
+            if !root.terminal-mode: HorizontalLayout {
                 x: 24px; y: 72px; width: parent.width - 48px; height: 31px; spacing: 8px;
                 ComboBox { enabled: !root.busy; model: ["CLI 預設模型", "sonnet（別名）", "opus（別名）", "haiku（別名）"]; selected(v)=> {root.model-choice = self.current-index == 0 ? "" : self.current-index == 1 ? "sonnet" : self.current-index == 2 ? "opus" : "haiku";} }
                 ComboBox { enabled: !root.busy; model: ["CLI 預設 effort","low","medium","high","xhigh","max"]; current-index <=> root.effort-index; }
@@ -228,10 +392,11 @@ slint::slint! {
             }
             Rectangle { y: 112px; height: 1px; background: Theme.line; }
             feed := ListView {
+                visible:!root.terminal-mode;
                 y: 123px; height: composer.y - self.y - (root.notice == "" ? 10px : 43px);
                 for msg in root.messages: Bubble { msg: msg; blocks: root.render(msg.body); }
             }
-            if root.messages.length == 0: Label {
+            if !root.terminal-mode && root.messages.length == 0: Label {
                 y: feed.y; height: feed.height; text: "想聊些什麼？"; font-size: 26px; horizontal-alignment: center;
             }
             if root.notice != "": Label {
@@ -239,6 +404,7 @@ slint::slint! {
                 text: root.notice; font-size: 13px; color: Theme.accent; overflow: elide; wrap: word-wrap;
             }
             composer := Rectangle {
+                visible:!root.terminal-mode;
                 width: min(730px, parent.width - 60px); y: parent.height - self.height - 26px; height: editor.height + 74px;
                 background: Theme.dark ? #2e2f2e : white; border-width: 1px; border-color: input.has-focus ? #c29580 : Theme.line; border-radius: 17px;
                 if root.draft == "": Label { x: 19px; y: 13px; height: 28px; text: "輸入訊息…"; color: Theme.muted; font-size: 16px; }
@@ -274,6 +440,25 @@ slint::slint! {
                     if !root.busy: Path { width: 15px; height: 17px; commands: "M 1 9 L 9 1 L 17 9 M 9 1 V 19"; stroke: white; stroke-width: 2px; }
                     send-area := TouchArea { clicked => { if root.busy { root.cancel(); } else { root.send(); input.focus(); } } }
                 }
+            }
+        }
+        term := TerminalView {
+            visible:root.terminal-mode;
+            x:side.width; y:70px; width:root.width - self.x; height:root.height - self.y;
+            cells:root.terminal-cells; tabs:root.terminal-tabs; mono:Theme.mono;
+            snapshot:root.terminal-text; status:root.terminal-status;
+            connected:root.terminal-connected;
+            cursor-visible:root.terminal-cursor-visible;
+            cursor-row:root.terminal-cursor-row;cursor-col:root.terminal-cursor-col;
+            choose(i)=>{root.select(i);}
+            close(i)=>{root.terminal-close(i);}
+            reopen=>{root.terminal-open();}
+            typed(s,p)=>{root.terminal-write(s,p);}
+            key(k,c,a,s)=>{root.terminal-key(k,c,a,s);}
+            scroll(n)=>{root.terminal-scroll(n);}
+            geometry(r,c)=>{
+                root.terminal-rows=r;root.terminal-cols=c;
+                root.terminal-resize(r,c);
             }
         }
         drag := TouchArea {

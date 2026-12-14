@@ -101,3 +101,45 @@ pub fn cli() -> io::Result<std::process::Command> {
         "找不到 Windows Claude CLI。請設定 KOMUGI_CLAUDE_EXE 或檢查 PATH，然後重啟 App。",
     ))
 }
+
+// Closing a workspace terminal must also stop tool processes launched by Claude.
+#[cfg(windows)]
+pub fn terminal_job(
+    child: &dyn portable_pty::Child,
+) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::{
+        mem::{size_of, zeroed},
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the non-null handle was created above and ownership is unique.
+    let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let process = child
+        .as_raw_handle()
+        .ok_or_else(|| io::Error::other("Missing CLI process handle"))?;
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(job)
+}
