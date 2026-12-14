@@ -309,6 +309,7 @@ pub enum Event {
     Permission(Permission),
     Cancel(String),
     Id(String),
+    Model(String),
     Text(String),
     Tool(String),
     Done(Result<(), String>),
@@ -455,6 +456,9 @@ fn run(
                     }
                 }
                 "system" if row["subtype"] == "init" => {
+                    if let Some(model) = row["model"].as_str() {
+                        send(Event::Model(model.into()))
+                    }
                     if let Some(id) = row["session_id"].as_str() {
                         send(Event::Id(id.into()))
                     }

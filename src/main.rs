@@ -281,6 +281,7 @@ impl State {
             return;
         }
         app.set_notice("".into());
+        app.set_actual_model("".into());
         self.chats[self.current].draft = app.get_draft();
         if !self.demo && i != self.current && self.chats[self.current].file.is_some() {
             self.chats[self.current].messages = Rc::default();
@@ -481,6 +482,7 @@ impl State {
                     job.requests.retain(|p| p.id != id);
                     job.show_prompt(app)
                 }
+                Event::Model(model) => app.set_actual_model(model.into()),
                 Event::Id(id) => job.pending_id = Some(id),
                 Event::Tool(t) => {
                     job.response.push_str(&format!("\n\n工具 · {t}\n\n"));

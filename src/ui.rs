@@ -1,6 +1,6 @@
 slint::slint! {
     #[edition = "1.19"]
-    import { ListView, ScrollView, ComboBox } from "std-widgets.slint";
+    import { ListView, ScrollView, ComboBox, Palette } from "std-widgets.slint";
     export struct Entry { title: string, group: bool, nested: bool, expanded: bool, active: bool, id: int }
     export struct Message { body: string, mine: bool }
     export struct Block { styled: styled-text, lang: string, size: int }
@@ -97,6 +97,9 @@ slint::slint! {
     export component App inherits Window {
         in-out property <string> ui-family <=> Theme.family;
         in-out property <string> code-family <=> Theme.mono;
+        init => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
+        changed dark => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
+        in property <string> actual-model;
         title: "komugi agent workspace";
         preferred-width: 1120px; preferred-height: 760px;
         min-width: 860px; min-height: 620px;
@@ -200,7 +203,7 @@ slint::slint! {
             x: side.width; width: root.width - self.x;
             crumb := Label { x: 28px; y: 0; height: 45px; overflow: elide; color: Theme.muted; text: root.project + "   /"; width: min(185px,self.preferred-width); }
             Label { y: 0; x: 28px + crumb.width + 14px; height: 45px; text: root.heading; width: parent.width - self.x - 155px; overflow: elide; font-weight: 600; }
-            Label { x: 28px; y: 37px; height: 24px; width: parent.width - 175px; color: Theme.muted; font-size: 12px; overflow: elide; text: root.demo ? "離線示範" : root.location; }
+            Label { x: 28px; y: 37px; height: 24px; width: parent.width - 175px; color: Theme.muted; font-size: 12px; overflow: elide; text: root.demo ? "離線示範" : root.location + (root.actual-model == "" ? "" : "   ·   " + root.actual-model); }
             if root.in-project: Rectangle {
                 x: parent.width - 141px; y: 18px; height: 34px; width: 119px; border-radius: 7px;
                 background: add.has-hover ? Theme.sidebar : transparent; border-width: 1px; border-color: Theme.line;
@@ -209,8 +212,8 @@ slint::slint! {
             }
             HorizontalLayout {
                 x: 24px; y: 72px; width: parent.width - 48px; height: 31px; spacing: 8px;
-                ComboBox { enabled: !root.busy; model: ["CLI model", "sonnet", "opus", "haiku"]; selected(v)=> {root.model-choice = v == "CLI model" ? "" : v;} }
-                ComboBox { enabled: !root.busy; model: ["CLI effort","low","medium","high","xhigh","max"]; current-index <=> root.effort-index; }
+                ComboBox { enabled: !root.busy; model: ["CLI 預設模型", "sonnet（別名）", "opus（別名）", "haiku（別名）"]; selected(v)=> {root.model-choice = self.current-index == 0 ? "" : self.current-index == 1 ? "sonnet" : self.current-index == 2 ? "opus" : "haiku";} }
+                ComboBox { enabled: !root.busy; model: ["CLI 預設 effort","low","medium","high","xhigh","max"]; current-index <=> root.effort-index; }
                 ComboBox { enabled: !root.busy; model: ["CLI 權限","手動確認","自動編輯","Claude Auto","Plan"]; current-index <=> root.permission-index; }
                 Rectangle {
                     width: 62px; border-width: 1px; border-color: Theme.line; border-radius: 6px;
