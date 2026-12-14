@@ -5,6 +5,7 @@ target=x86_64-pc-windows-gnu
 if ! command -v x86_64-w64-mingw32-gcc >/dev/null && command -v x86_64-w64-mingw32-gcc-posix >/dev/null; then
     export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc-posix
     export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc-posix
+    export WINDRES="$PWD/scripts/windres-gnu.sh"
 fi
 cargo build --locked --release --target "$target"
 exe=komugi-agent-workspace.exe

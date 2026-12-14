@@ -66,3 +66,24 @@ Get-FileHash .\komugi-agent-workspace.exe -Algorithm SHA256
 ```
 
 可將結果與 SHA256SUMS.txt 比對。ZIP／EXE 保留在本機，不納入 Git。
+
+
+## SSH 遠端 Linux
+
+左側按「SSH…」，Host 可輸入 `ssh oaalnx40`、`oaalnx40` 或 `user@hostname`，再瀏覽或輸入 Linux Project 的完整路徑，按「開啟 Project」。點選既有 Session 即在遠端執行 `claude --resume <id>`。新對話也儲存在遠端，由遠端 Claude CLI 沿用自己的設定、登入與權限。
+
+使用 Windows OpenSSH Client，沿用 `%USERPROFILE%\.ssh\config`、金鑰和 ssh-agent。連接埠、ProxyJump 等參數請寫在 SSH config；Host 欄位接受主機別名，不解析任意命令列參數。先在 Windows Terminal 執行一次 `ssh oaalnx40`，確認主機金鑰並能透過金鑰或 agent 登入。清單查詢採 BatchMode，不會彈出密碼提示；僅有密碼登入的主機目前不支援清單查詢。
+
+Linux 需安裝 Python 3 與 Claude CLI。App 透過 SSH 讀取遠端資料夾和 Session 中的標題等資訊，不下載整份對話。遠端連線與 Project 路徑存於 App 的 remote-projects.json；不儲存密碼或私鑰。連線查詢在背景執行，最多等待 25 秒；目前作用中的遠端 Project 每 10 秒更新 Session 清單。其他終端內開啟的新對話會出現在清單，終端分頁本身顯示各自程序的輸出。
+
+關閉遠端分頁會中斷該 SSH 連線並保留 Linux 對話檔。遠端工具子程序是否結束取決於 SSH／Shell 的終止行為。重新開啟會先查詢 Session，再使用同一 ID resume。
+
+已用真實 OpenSSH Client 與隔離本機 SSH 伺服器驗證別名、金鑰、資料夾瀏覽、含中文／空白／單引號的路徑、既有對話 resume、互動輸入及關閉再開啟；遠端 Claude 由互動 PTY fixture 模擬。尚未在原生 Windows 或使用者實際 Linux 主機驗證此連線流程。
+
+## 外觀與輸入
+
+新圖示為麥穗。左上齒輪可設定介面字型／大小、終端字型／大小與中文輸入列，立即套用並儲存在 settings.json。字型須已安裝，終端建議等寬字型。
+
+終端修正組字時的按鍵轉送與預編輯文字顯示；底部多行輸入列可先完成中文組字，再「貼入終端」或「送出」，Enter 在輸入列中換行。原生 Windows 11 IME 仍需實機驗證。
+
+Windows 的「開啟 CMD」會在 ConPTY 分頁執行系統 cmd.exe；嵌入畫面仍由 App 繪製。遠端 Project 同一按鈕改為「遠端 Shell」。

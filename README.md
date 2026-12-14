@@ -22,6 +22,18 @@ python3 tests/terminal_claude.py
 
 前者以隔離 CLI fixture 驗證實際 PTY、並行與關閉恢復；後者用官方 CLI 和隔離本機模型端點驗證互動式續聊。兩者都需要 Xephyr、xauth、xwininfo、xwd、ffmpeg 及 libXtst。尚未在原生 Windows 完成互動實測，Wine 限制見 Windows 指南。下方 SDK 聊天模式與記憶體資料保留作歷史參考。
 
+## SSH、外觀設定與中文輸入
+
+左側「SSH…」可直接輸入 `ssh oaalnx40`，選擇 Linux Project，讀取並 resume 遠端 Session。沿用 Windows OpenSSH config、金鑰和 agent，遠端沿用 Linux 的 Claude 設定。遠端需要 Python 3；清單查詢目前需非互動金鑰登入。詳見 [SSH 操作說明](WINDOWS.md#ssh-遠端-linux)。
+
+齒輪提供字型與大小設定；底部多行輸入列可完成中文組字後送入終端。原生 Windows IME 仍需實機驗證。
+
+SSH 整合測試使用隔離的 localhost SSH 伺服器與真實 OpenSSH Client，CLI 以 PTY fixture 模擬，不使用真實帳號或 API。測試額外需安裝 Python `asyncssh`：
+
+```sh
+python3 tests/ssh_workspace.py
+```
+
 ## Windows x64
 
 [Windows 測試指南](WINDOWS.md)。建置後的可攜式 ZIP 位於 `dist/komugi-agent-workspace-windows-x64.zip`。

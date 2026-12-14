@@ -94,6 +94,18 @@ def run(base):
         file=next(config.glob('projects/*/'+first['id']+'.jsonl'))
         wait_for(lambda:'/usage' in file.read_text())
         snap('usage')
+        # Settings save through the visible modal and the multi-line compose path.
+        click(230,37);snap('settings')
+        click(790,473)
+        settings=base/'appdata/nvt-agents/settings.json'
+        wait_for(settings.exists)
+        saved=json.loads(settings.read_text())
+        assert saved['terminal_size']==14 and saved['compose'] is True,saved
+        x.XResizeWindow(d,wid,1120,760);x.XSync(d,0);time.sleep(.3)
+        click(440,675)
+        for k in 'compose':key(k)
+        click(1068,732)
+        wait_for(lambda:'compose' in file.read_text())
         # New project session starts a second PTY. First keeps running.
         click(1035,34)
         wait_for(lambda:len([e for e in events() if 'start' in e])==2)
@@ -119,7 +131,7 @@ def run(base):
         # copy mode stays local and does not send Ctrl+C to the process.
         key('Control_L','Shift_L','c')
         snap('selection')
-        click(880,119) # selection toggle changes with the wider sidebar
+        click(745,119) # selection toggle changes with the wider sidebar
         # use tab close icon after width adjustment
         old=file.read_bytes()
         click(350+141,89)
@@ -130,7 +142,7 @@ def run(base):
         assert file.read_bytes()==old
         assert not gone(second['pid'])
         # Reopen first on same session; original id must be resumed.
-        click(1070,119)
+        click(900,119)
         wait_for(lambda:len([e for e in events() if 'start' in e])==3)
         resumed=[e for e in events() if 'start' in e][2]
         assert resumed['id']==first['id'] and resumed['start'][0]=='--resume'

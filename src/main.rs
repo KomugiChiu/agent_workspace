@@ -3,6 +3,8 @@ mod claude;
 #[cfg(feature = "heap-probe")]
 mod heap_probe;
 mod platform;
+mod preferences;
+mod ssh;
 mod terminal;
 mod watch;
 use claude::Event;
@@ -32,6 +34,9 @@ fn message(mine: bool, body: &str) -> Message {
 }
 
 struct Chat {
+    shell: bool,
+    remote_saved: bool,
+    remote_checked: bool,
     cursor: claude::Cursor,
     id: Option<String>,
     file: Option<PathBuf>,
@@ -44,6 +49,9 @@ struct Chat {
 impl Chat {
     fn new(group: usize, title: &str, messages: Vec<Message>) -> Self {
         Self {
+            shell: false,
+            remote_saved: false,
+            remote_checked: false,
             cursor: Default::default(),
             id: None,
             file: None,
@@ -56,6 +64,7 @@ impl Chat {
 }
 
 struct Project {
+    remote: Option<ssh::Remote>,
     dir: PathBuf,
     open: bool,
 }
@@ -108,6 +117,9 @@ impl Drop for Job {
     }
 }
 struct State {
+    remote_seq: u64,
+    remote_inflight: bool,
+    remote_last: std::time::Instant,
     terminal_mode: bool,
     closing_terminals: std::collections::HashMap<usize, Arc<AtomicBool>>,
     terminals: std::collections::HashMap<usize, terminal::Terminal>,
@@ -119,6 +131,168 @@ struct State {
     hidden: std::collections::HashSet<String>,
 }
 impl State {
+    fn remote_request(
+        &mut self,
+        app: &App,
+        host: String,
+        action: &'static str,
+        path: String,
+        target: Option<usize>,
+        focus: bool,
+    ) {
+        if self.remote_inflight {
+            return;
+        }
+        self.remote_seq = self.remote_seq.wrapping_add(1);
+        self.remote_inflight = true;
+        self.remote_last = std::time::Instant::now();
+        app.set_remote_busy(true);
+        app.set_remote_error("正在連線…".into());
+        ssh::dispatch(
+            app.as_weak(),
+            host,
+            action,
+            path,
+            self.remote_seq,
+            target,
+            focus,
+        );
+    }
+    fn remote_group(&mut self, app: &App, g: usize, target: Option<usize>, focus: bool) {
+        if let Some(remote) = self.projects[g].remote.clone() {
+            self.remote_request(app, remote.host, "project", remote.path, target, focus);
+        }
+    }
+    fn remote_result(&mut self, app: &App, event: serde_json::Value) {
+        if event["token"].as_u64() != Some(self.remote_seq) {
+            return;
+        }
+        self.remote_inflight = false;
+        app.set_remote_busy(false);
+        if let Some(error) = event["error"].as_str() {
+            app.set_remote_error(error.into());
+            app.set_notice(error.into());
+            return;
+        }
+        app.set_notice("".into());
+        app.set_remote_error("".into());
+        let data = &event["data"];
+        if event["action"] == "browse" {
+            let mut dirs = vec![];
+            if let Some(parent) = data["parent"].as_str() {
+                dirs.push(ui::RemoteDir {
+                    name: ".. 上一層".into(),
+                    path: parent.into(),
+                });
+            }
+            if let Some(items) = data["dirs"].as_array() {
+                for d in items {
+                    if let (Some(name), Some(path)) = (d["name"].as_str(), d["path"].as_str()) {
+                        dirs.push(ui::RemoteDir {
+                            name: name.into(),
+                            path: path.into(),
+                        });
+                    }
+                }
+            }
+            app.set_remote_dirs(dirs.as_slice().into());
+            app.set_remote_path(data["path"].as_str().unwrap_or("~").into());
+            if data["truncated"] == true {
+                app.set_remote_error("只顯示前 1,000 個子資料夾，可直接輸入完整路徑".into())
+            }
+            return;
+        }
+        let remote = ssh::Remote {
+            host: event["host"].as_str().unwrap_or_default().into(),
+            path: data["path"].as_str().unwrap_or_default().into(),
+            cli: data["cli"].as_str().unwrap_or_default().into(),
+        };
+        let g = match self.projects.iter().position(|p| {
+            p.remote
+                .as_ref()
+                .is_some_and(|r| r.host == remote.host && r.path == remote.path)
+        }) {
+            Some(g) => g,
+            None => {
+                self.projects.push(Project {
+                    dir: PathBuf::from(&remote.path),
+                    open: true,
+                    remote: Some(remote.clone()),
+                });
+                self.projects.len() - 1
+            }
+        };
+        self.projects[g].remote = Some(remote);
+        self.projects[g].open = true;
+        let ids = data["sessions"].as_array().cloned().unwrap_or_default();
+        for chat in self.chats.iter_mut().filter(|c| c.group == g) {
+            chat.remote_saved = false;
+            chat.remote_checked = true;
+        }
+        for item in ids {
+            let Some(id) = item["id"]
+                .as_str()
+                .filter(|s| uuid::Uuid::parse_str(s).is_ok())
+            else {
+                continue;
+            };
+            let title = item["title"].as_str().unwrap_or(id);
+            if let Some(c) = self
+                .chats
+                .iter_mut()
+                .find(|c| c.group == g && c.id.as_deref() == Some(id))
+            {
+                c.title = title.into();
+                c.remote_saved = true;
+                c.remote_checked = true;
+            } else {
+                let mut c = Chat::new(g, title, vec![]);
+                c.id = Some(id.into());
+                c.remote_saved = true;
+                c.remote_checked = true;
+                self.chats.push(c);
+            }
+        }
+        let remote_values = self
+            .projects
+            .iter()
+            .filter_map(|p| p.remote.as_ref().map(ssh::Remote::value))
+            .collect::<Vec<_>>();
+        let saved = (|| -> io::Result<()> {
+            fs::create_dir_all(claude::data())?;
+            fs::write(
+                claude::data().join("remote-projects.json"),
+                serde_json::to_vec(&remote_values)?,
+            )?;
+            Ok(())
+        })();
+        if let Err(e) = saved {
+            app.set_notice(format!("遠端清單未能儲存：{e}").into());
+        }
+        self.terminal_mode = true;
+        app.set_terminal_mode(true);
+        if event["focus"] == true {
+            app.set_remote_open(false);
+        }
+        let target = event["target"].as_u64().map(|i| i as usize);
+        if let Some(i) = target.filter(|&i| i < self.chats.len() && self.chats[i].group == g) {
+            self.switch(app, i);
+        } else if event["focus"] == true {
+            self.show_group(app, g);
+        } else {
+            self.sidebar(app);
+            self.terminal_tabs(app);
+        }
+    }
+    fn hidden_key(&self, i: usize) -> Option<String> {
+        let chat = self.chats.get(i)?;
+        let id = chat.id.as_ref()?;
+        Some(if let Some(r) = &self.projects[chat.group].remote {
+            format!("ssh:{}:{}:{}", r.host, r.path, id)
+        } else {
+            id.clone()
+        })
+    }
     fn terminal_tabs(&self, app: &App) {
         let mut ids = self.terminals.keys().copied().collect::<Vec<_>>();
         ids.sort_unstable();
@@ -160,6 +334,14 @@ impl State {
             app.invoke_focus_terminal();
             return;
         }
+        let g = self.chats[i].group;
+        if self.projects[g].remote.is_some()
+            && self.chats[i].id.is_some()
+            && !self.chats[i].remote_checked
+        {
+            self.remote_group(app, g, Some(i), false);
+            return;
+        }
         let c = &mut self.chats[i];
         let dir = &self.projects[c.group].dir;
         if c.group == 0
@@ -168,14 +350,28 @@ impl State {
             app.set_terminal_status(e.to_string().into());
             return;
         }
-        let resume = c.id.is_some() && c.file.as_ref().is_some_and(|f| f.is_file());
+        let resume = c.id.is_some()
+            && if self.projects[c.group].remote.is_some() {
+                c.remote_saved
+            } else {
+                c.file.as_ref().is_some_and(|f| f.is_file())
+            };
         let id =
             c.id.clone()
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let (r, k) = terminal_size(app);
-        match terminal::Terminal::launch(dir, &id, resume, r, k) {
+        let launched = if let Some(remote) = &self.projects[c.group].remote {
+            terminal::Terminal::launch_remote(remote, &id, resume, c.shell, r, k)
+        } else if c.shell {
+            terminal::Terminal::launch_shell(dir, r, k)
+        } else {
+            terminal::Terminal::launch(dir, &id, resume, r, k)
+        };
+        match launched {
             Ok(term) => {
-                c.id = Some(id);
+                if !c.shell {
+                    c.id = Some(id);
+                }
                 self.terminals.insert(i, term);
                 self.terminal_tabs(app);
                 self.terminal_frame(app, true);
@@ -228,6 +424,9 @@ impl State {
         }
     }
     fn terminal_close(&mut self, app: &App, id: usize) {
+        if let Some(c) = self.chats.get_mut(id) {
+            c.remote_checked = false;
+        }
         if let Some(term) = self.terminals.remove(&id) {
             self.closing_terminals.insert(id, term.lifetime());
             drop(term);
@@ -241,10 +440,17 @@ impl State {
     fn live() -> Self {
         let dir = claude::data().join("chats");
         let mut state = Self {
+            remote_seq: 0,
+            remote_inflight: false,
+            remote_last: std::time::Instant::now(),
             terminal_mode: false,
             closing_terminals: Default::default(),
             terminals: Default::default(),
-            projects: vec![Project { dir, open: true }],
+            projects: vec![Project {
+                dir,
+                open: true,
+                remote: None,
+            }],
             chats: vec![Chat::new(0, "新對話", vec![])],
             current: 0,
             job: None,
@@ -264,9 +470,23 @@ impl State {
                 }
             }
         }
+        if let Ok(bytes) = fs::read(claude::data().join("remote-projects.json"))
+            && let Ok(values) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes)
+        {
+            for remote in values.iter().filter_map(ssh::Remote::from_value) {
+                state.projects.push(Project {
+                    dir: PathBuf::from(&remote.path),
+                    open: false,
+                    remote: Some(remote),
+                });
+            }
+        }
         state
     }
     fn sync(&mut self, g: usize) -> io::Result<()> {
+        if self.projects[g].remote.is_some() {
+            return Ok(());
+        }
         let mut index = std::collections::HashMap::new();
         for (i, c) in self.chats.iter().enumerate() {
             if c.group == g
@@ -294,10 +514,18 @@ impl State {
         if !dir.is_dir() {
             return Err(io::Error::other("請選擇資料夾"));
         }
-        let group = if let Some(i) = self.projects.iter().position(|p| p.dir == dir) {
+        let group = if let Some(i) = self
+            .projects
+            .iter()
+            .position(|p| p.remote.is_none() && p.dir == dir)
+        {
             i
         } else {
-            self.projects.push(Project { dir, open: save });
+            self.projects.push(Project {
+                dir,
+                open: save,
+                remote: None,
+            });
             self.projects.len() - 1
         };
         self.sync(group)?;
@@ -307,6 +535,7 @@ impl State {
                 .projects
                 .iter()
                 .skip(1)
+                .filter(|p| p.remote.is_none())
                 .map(|p| &p.dir)
                 .collect::<Vec<_>>();
             let data = claude::data();
@@ -324,10 +553,12 @@ impl State {
         }
     }
     fn show_group(&mut self, app: &App, g: usize) {
-        if let Some(i) = self.chats.iter().position(|c| {
+        if let Some(i) = self.chats.iter().enumerate().position(|(i, c)| {
             c.group == g
                 && (app.get_show_hidden()
-                    || c.id.as_ref().is_none_or(|id| !self.hidden.contains(id)))
+                    || self
+                        .hidden_key(i)
+                        .is_none_or(|key| !self.hidden.contains(&key)))
         }) {
             self.switch(app, i)
         } else {
@@ -342,6 +573,14 @@ impl State {
     fn name(&self, g: usize) -> SharedString {
         if g == 0 {
             return "獨立對話".into();
+        }
+        if let Some(r) = &self.projects[g].remote {
+            return format!(
+                "{} · {}",
+                r.host,
+                r.path.rsplit('/').find(|s| !s.is_empty()).unwrap_or("/")
+            )
+            .into();
         }
         let path = &self.projects[g].dir;
         path.file_name()
@@ -377,7 +616,9 @@ impl State {
             }
             for (i, c) in self.chats.iter().enumerate().filter(|(_, c)| c.group == g) {
                 if !app.get_show_hidden()
-                    && c.id.as_ref().is_some_and(|id| self.hidden.contains(id))
+                    && self
+                        .hidden_key(i)
+                        .is_some_and(|key| self.hidden.contains(&key))
                 {
                     continue;
                 }
@@ -390,7 +631,10 @@ impl State {
                 rows.push(Entry {
                     title: if self.terminals.contains_key(&i) {
                         format!("● {}", c.title).into()
-                    } else if c.id.as_ref().is_some_and(|id| self.hidden.contains(id)) {
+                    } else if self
+                        .hidden_key(i)
+                        .is_some_and(|key| self.hidden.contains(&key))
+                    {
                         format!("(隱藏) {}", c.title).into()
                     } else {
                         c.title.clone()
@@ -417,6 +661,7 @@ impl State {
         self.current = i;
         let c = &mut self.chats[i];
         if !self.terminal_mode
+            && self.projects[c.group].remote.is_none()
             && let Some(path) = &c.file
         {
             c.cursor = Default::default();
@@ -439,7 +684,12 @@ impl State {
         app.set_messages(c.messages.clone().into());
         app.set_project(self.name(g));
         app.set_in_project(g != 0);
-        app.set_location(self.projects[g].dir.to_string_lossy().as_ref().into());
+        app.set_remote_project(self.projects[g].remote.is_some());
+        app.set_location(if let Some(r) = &self.projects[g].remote {
+            format!("ssh {} · {}", r.host, r.path).into()
+        } else {
+            self.projects[g].dir.to_string_lossy().as_ref().into()
+        });
         self.sidebar(app);
         if self.terminal_mode {
             if let Some(t) = self.terminals.get(&i) {
@@ -490,6 +740,9 @@ impl State {
         if !current || all || self.terminal_mode {
             for g in 0..self.projects.len() {
                 if !self.projects[g].open || (self.job.is_some() && g == group) {
+                    continue;
+                }
+                if self.projects[g].remote.is_some() {
                     continue;
                 }
                 let dir = &self.projects[g].dir;
@@ -764,12 +1017,16 @@ impl State {
         }
         Self {
             chats,
+            remote_seq: 0,
+            remote_inflight: false,
+            remote_last: std::time::Instant::now(),
             terminal_mode: false,
             closing_terminals: Default::default(),
             terminals: Default::default(),
             projects: ["", "linux-kernel", "u-boot", "rootfs"]
                 .into_iter()
                 .map(|s| Project {
+                    remote: None,
                     dir: s.into(),
                     open: s == "linux-kernel",
                 })
@@ -798,6 +1055,13 @@ fn terminal_size(app: &App) -> (u16, u16) {
         app.get_terminal_rows().clamp(6, 200) as u16,
         app.get_terminal_cols().clamp(20, 400) as u16,
     )
+}
+fn apply_preferences(app: &App, prefs: &preferences::Preferences) {
+    app.set_ui_family(prefs.ui_font.as_str().into());
+    app.set_code_family(prefs.terminal_font.as_str().into());
+    app.set_ui_font_size(prefs.ui_size);
+    app.set_terminal_font_size(prefs.terminal_size);
+    app.set_compose_enabled(prefs.compose);
 }
 fn main() -> Result<(), slint::PlatformError> {
     slint::BackendSelector::new()
@@ -831,6 +1095,45 @@ fn main() -> Result<(), slint::PlatformError> {
             .into(),
         );
     }
+    let defaults = preferences::Preferences::defaults(&app.get_ui_family(), &app.get_code_family());
+    match preferences::Preferences::load(defaults.clone()) {
+        Ok(prefs) => apply_preferences(&app, &prefs),
+        Err(e) => app.set_settings_error(format!("無法讀取設定：{e}").into()),
+    }
+    let weak = app.as_weak();
+    app.on_apply_settings(move || {
+        let app = weak.unwrap();
+        let prefs = preferences::Preferences {
+            ui_font: app.get_settings_ui_font().to_string(),
+            ui_size: app.get_settings_ui_size(),
+            terminal_font: app.get_settings_terminal_font().to_string(),
+            terminal_size: app.get_settings_terminal_size(),
+            compose: app.get_settings_compose(),
+        };
+        if prefs.ui_font.trim().is_empty() || prefs.terminal_font.trim().is_empty() {
+            app.set_settings_error("字型名稱不能留空".into());
+            return;
+        }
+        let prefs = prefs.normalized();
+        match prefs.save() {
+            Ok(()) => {
+                apply_preferences(&app, &prefs);
+                app.set_settings_error("".into());
+                app.set_settings_open(false);
+            }
+            Err(e) => app.set_settings_error(format!("設定儲存失敗：{e}").into()),
+        }
+    });
+    let weak = app.as_weak();
+    app.on_reset_settings(move || {
+        let app = weak.unwrap();
+        app.set_settings_ui_font(defaults.ui_font.as_str().into());
+        app.set_settings_terminal_font(defaults.terminal_font.as_str().into());
+        app.set_settings_ui_size(defaults.ui_size);
+        app.set_settings_terminal_size(defaults.terminal_size);
+        app.set_settings_compose(defaults.compose);
+        app.set_settings_error("".into());
+    });
     app.on_render(markdown::render);
     app.set_dark(std::env::args().any(|s| s == "--dark"));
     let scenario = std::env::args()
@@ -886,6 +1189,55 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
     let state = Rc::new(RefCell::new(state));
+    let s = state.clone();
+    let weak = app.as_weak();
+    app.on_remote_result(move |event| {
+        if let Ok(event) = serde_json::from_str(&event) {
+            s.borrow_mut().remote_result(&weak.unwrap(), event)
+        }
+    });
+    let s = state.clone();
+    let weak = app.as_weak();
+    app.on_remote_browse(move || {
+        let app = weak.unwrap();
+        match ssh::parse_host(&app.get_remote_host()) {
+            Ok(host) => s.borrow_mut().remote_request(
+                &app,
+                host,
+                "browse",
+                app.get_remote_path().to_string(),
+                None,
+                false,
+            ),
+            Err(e) => app.set_remote_error(e.to_string().into()),
+        }
+    });
+    let s = state.clone();
+    let weak = app.as_weak();
+    app.on_remote_add(move || {
+        let app = weak.unwrap();
+        match ssh::parse_host(&app.get_remote_host()) {
+            Ok(host) => s.borrow_mut().remote_request(
+                &app,
+                host,
+                "project",
+                app.get_remote_path().to_string(),
+                None,
+                true,
+            ),
+            Err(e) => app.set_remote_error(e.to_string().into()),
+        }
+    });
+    let s = state.clone();
+    let weak = app.as_weak();
+    app.on_remote_cancel(move || {
+        let app = weak.unwrap();
+        let mut state = s.borrow_mut();
+        state.remote_seq = state.remote_seq.wrapping_add(1);
+        state.remote_inflight = false;
+        app.set_remote_open(false);
+        app.set_remote_busy(false);
+    });
     let weak = app.as_weak();
     let s = state.clone();
     app.on_terminal_write(move |text, paste| {
@@ -943,8 +1295,30 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = state.sync(g);
         state.terminal_open(&a);
     });
+    let weak = app.as_weak();
+    let s = state.clone();
+    app.on_terminal_shell(move || {
+        let app = weak.unwrap();
+        let mut state = s.borrow_mut();
+        let g = state.chats[state.current].group;
+        let i = state.chats.len();
+        let mut chat = Chat::new(
+            g,
+            if state.projects[g].remote.is_some() {
+                "SSH Shell"
+            } else if cfg!(windows) {
+                "命令提示字元"
+            } else {
+                "Shell"
+            },
+            vec![],
+        );
+        chat.shell = true;
+        state.chats.push(chat);
+        state.switch(&app, i);
+    });
     let terminal_timer = slint::Timer::default();
-    if state.borrow().terminal_mode {
+    {
         let weak = app.as_weak();
         let s = state.clone();
         terminal_timer.start(
@@ -952,8 +1326,19 @@ fn main() -> Result<(), slint::PlatformError> {
             Duration::from_millis(40),
             move || {
                 if let Some(a) = weak.upgrade() {
-                    let state = s.borrow();
-                    state.terminal_frame(&a, false);
+                    let mut state = s.borrow_mut();
+                    if state.terminal_mode {
+                        state.terminal_frame(&a, false);
+                        if !state.remote_inflight
+                            && !a.get_remote_open()
+                            && state.remote_last.elapsed() > Duration::from_secs(10)
+                        {
+                            let g = state.chats[state.current].group;
+                            if state.projects[g].remote.is_some() {
+                                state.remote_group(&a, g, None, false);
+                            }
+                        }
+                    }
                 }
             },
         );
@@ -970,7 +1355,7 @@ fn main() -> Result<(), slint::PlatformError> {
             return;
         }
         let current = state.current;
-        let Some(id) = state.chats[current].id.clone() else {
+        let Some(id) = state.hidden_key(current) else {
             app.set_notice("送出第一則訊息後即可隱藏對話".into());
             return;
         };
@@ -1004,7 +1389,7 @@ fn main() -> Result<(), slint::PlatformError> {
         if i < 0 || i as usize >= state.chats.len() || state.job.is_some() {
             return;
         }
-        let Some(id) = state.chats[i as usize].id.clone() else {
+        let Some(id) = state.hidden_key(i as usize) else {
             return;
         };
         let previously_hidden = state.hidden.remove(&id);
@@ -1045,6 +1430,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 state.projects[g].open = false;
                 state.sidebar(&app)
             } else {
+                if state.projects[g].remote.is_some() {
+                    state.remote_group(&app, g, None, true);
+                    return;
+                }
                 if !state.demo
                     && let Err(e) = state.sync(g)
                 {
@@ -1080,6 +1469,10 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         let i = state.current;
         let g = state.chats[i].group;
+        if state.projects[g].remote.is_some() {
+            state.remote_group(&app, g, None, false);
+            return;
+        }
         match state.sync(g) {
             Ok(()) => state.switch(&app, i),
             Err(e) => app.set_notice(e.to_string().into()),

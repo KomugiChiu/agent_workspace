@@ -88,6 +88,40 @@ impl Terminal {
         cmd.env("COLORTERM", "truecolor");
         Self::spawn(cmd, rows, cols)
     }
+    pub fn launch_remote(
+        remote: &crate::ssh::Remote,
+        id: &str,
+        resume: bool,
+        shell: bool,
+        rows: u16,
+        cols: u16,
+    ) -> io::Result<Self> {
+        let mut cmd = CommandBuilder::new(crate::ssh::executable()?);
+        cmd.args(crate::ssh::options(false));
+        cmd.arg("--");
+        cmd.arg(&remote.host);
+        cmd.arg(crate::ssh::terminal_command(remote, id, resume, shell)?);
+        cmd.env("TERM", "xterm-256color");
+        Self::spawn(cmd, rows, cols)
+    }
+    pub fn launch_shell(dir: &Path, rows: u16, cols: u16) -> io::Result<Self> {
+        #[cfg(windows)]
+        let mut cmd = {
+            let exe = std::env::var_os("WINDIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| r"C:\Windows".into())
+                .join("System32/cmd.exe");
+            let mut command = CommandBuilder::new(exe);
+            command.arg("/D");
+            command
+        };
+        #[cfg(not(windows))]
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.cwd(dir);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        Self::spawn(cmd, rows, cols)
+    }
     pub fn spawn(cmd: CommandBuilder, rows: u16, cols: u16) -> io::Result<Self> {
         let pair = portable_pty::native_pty_system()
             .openpty(size(rows, cols))
