@@ -34,10 +34,13 @@ X11 的輸入 context 重建焦點修補固定於 [winit 本機副本](vendor/wi
 dbus-run-session -- python3 tests/terminal_ime.py
 ```
 
+Windows 能讀取 Linux 的 projects 映射目錄時，可在「設定 → Session 來源…」填入例如 `I:\claude\projects` 與 `ssh oaalnx40`。App 由 JSONL 的 Linux cwd 自動歸類 Project，不需 SSH metadata 查詢；點選後仍在 Linux resume。[詳細操作](WINDOWS.md#從映射磁碟讀取-linux-session)。
+
 SSH 整合測試使用隔離的 localhost SSH 伺服器與真實 OpenSSH Client，CLI 以 PTY fixture 模擬，不使用真實帳號或 API。測試額外需安裝 Python `asyncssh`：
 
 ```sh
 python3 tests/ssh_workspace.py
+KOMUGI_TEST_MOUNTED=1 python3 tests/ssh_workspace.py
 ```
 
 ## Windows x64

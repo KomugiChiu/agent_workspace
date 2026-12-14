@@ -4,6 +4,7 @@ mod claude;
 mod heap_probe;
 mod platform;
 mod preferences;
+mod sources;
 mod ssh;
 mod terminal;
 mod watch;
@@ -36,6 +37,7 @@ fn message(mine: bool, body: &str) -> Message {
 struct Chat {
     shell: bool,
     remote_saved: bool,
+    remote_missing: bool,
     remote_checked: bool,
     cursor: claude::Cursor,
     id: Option<String>,
@@ -52,6 +54,7 @@ impl Chat {
         Self {
             shell: false,
             remote_saved: false,
+            remote_missing: false,
             remote_checked: false,
             cursor: Default::default(),
             id: None,
@@ -119,6 +122,11 @@ impl Drop for Job {
     }
 }
 struct State {
+    sources: Vec<sources::Source>,
+    source_cache: Arc<std::sync::Mutex<sources::Cache>>,
+    source_busy: bool,
+    source_seq: u64,
+    source_last: std::time::Instant,
     remote_seq: u64,
     remote_inflight: bool,
     remote_last: std::time::Instant,
@@ -133,6 +141,203 @@ struct State {
     hidden: std::collections::HashSet<String>,
 }
 impl State {
+    fn detach_sources(&mut self) {
+        self.source_cache
+            .lock()
+            .unwrap()
+            .retain_sources(&self.sources);
+        for (g, p) in self.projects.iter_mut().enumerate() {
+            if let Some(r) = &mut p.remote
+                && let Some(root) = &r.source
+                && !self
+                    .sources
+                    .iter()
+                    .any(|s| s.root == *root && s.host == r.host)
+            {
+                r.source = None;
+                for c in self.chats.iter_mut().filter(|c| c.group == g) {
+                    c.remote_checked = false;
+                    c.file = None;
+                }
+            }
+        }
+    }
+    fn source_list(&self, app: &App) {
+        app.set_source_entries(
+            self.sources
+                .iter()
+                .enumerate()
+                .map(|(id, s)| ui::SourceEntry {
+                    id: id as i32,
+                    label: format!("{} · {}", s.host, s.root.display()).into(),
+                })
+                .collect::<Vec<_>>()
+                .as_slice()
+                .into(),
+        );
+    }
+    fn refresh_sources(
+        &mut self,
+        app: &App,
+        edit: Option<(usize, sources::Source)>,
+        target: Option<usize>,
+        focus: bool,
+    ) {
+        if self.source_busy {
+            return;
+        }
+        self.source_seq = self.source_seq.wrapping_add(1);
+        self.source_busy = true;
+        self.source_last = std::time::Instant::now();
+        app.set_source_busy(true);
+        app.set_source_error("正在讀取 Session 來源…".into());
+        let token = self.source_seq;
+        let mut sources = self.sources.clone();
+        let edit_index = edit.as_ref().map(|(i, _)| *i);
+        let edited = edit.is_some();
+        if let Some((i, s)) = edit {
+            if let Some(old) = sources.get_mut(i) {
+                *old = s
+            } else {
+                sources.push(s)
+            }
+        }
+        let cache = self.source_cache.clone();
+        let weak = app.as_weak();
+        std::thread::spawn(move || {
+            let results = sources
+                .iter()
+                .map(|s| {
+                    let mut result = serde_json::json!({"root":s.root,"host":s.host});
+                    match cache.lock().unwrap().scan(s) {
+                        Ok(groups) => result["projects"] = groups.into(),
+                        Err(e) => result["error"] = format!("{}：{e}", s.root.display()).into(),
+                    }
+                    result
+                })
+                .collect::<Vec<_>>();
+            let event = serde_json::json!({"token":token,"sources":results,"edited":edited,"edit_index":edit_index,"target":target,"focus":focus});
+            let _ = weak
+                .upgrade_in_event_loop(move |a| a.invoke_source_result(event.to_string().into()));
+        });
+    }
+    fn source_result(&mut self, app: &App, event: serde_json::Value) {
+        if event["token"].as_u64() != Some(self.source_seq) {
+            return;
+        }
+        self.source_busy = false;
+        app.set_source_busy(false);
+        let items = event["sources"].as_array().cloned().unwrap_or_default();
+        let errors = items
+            .iter()
+            .filter_map(|s| s["error"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let edit_failed = event["edit_index"]
+            .as_u64()
+            .and_then(|i| items.get(i as usize))
+            .is_some_and(|s| s["error"].is_string());
+        if event["edited"] == true && !edit_failed {
+            let sources = items
+                .iter()
+                .filter_map(sources::Source::from_value)
+                .collect::<Vec<_>>();
+            if let Err(e) = sources::save(&sources) {
+                app.set_source_error(format!("儲存來源失敗：{e}").into());
+                return;
+            }
+            self.sources = sources;
+            self.detach_sources();
+            self.source_list(app);
+        } else if event["edited"] == true {
+            self.source_cache
+                .lock()
+                .unwrap()
+                .retain_sources(&self.sources);
+            app.set_source_error(errors.into());
+            return;
+        }
+        let mut groups =
+            std::collections::BTreeMap::<(String, String), (PathBuf, Vec<serde_json::Value>)>::new(
+            );
+        for item in &items {
+            if item["error"].is_string() {
+                continue;
+            }
+            let Some(source) = sources::Source::from_value(item) else {
+                continue;
+            };
+            for group in item["projects"].as_array().into_iter().flatten() {
+                let Some(path) = group["path"].as_str() else {
+                    continue;
+                };
+                let entry = groups
+                    .entry((source.host.clone(), path.into()))
+                    .or_insert_with(|| (source.root.clone(), vec![]));
+                for session in group["sessions"].as_array().into_iter().flatten() {
+                    if !entry.1.iter().any(|old| old["id"] == session["id"]) {
+                        entry.1.push(session.clone())
+                    }
+                }
+            }
+        }
+        for (g, p) in self.projects.iter().enumerate() {
+            let Some(remote) = &p.remote else { continue };
+            let scanned = remote.source.as_ref().is_some_and(|root| {
+                items.iter().any(|s| {
+                    s["host"] == remote.host
+                        && s["root"].as_str() == root.to_str()
+                        && !s["error"].is_string()
+                })
+            });
+            if scanned && !groups.contains_key(&(remote.host.clone(), remote.path.clone())) {
+                for c in self.chats.iter_mut().filter(|c| c.group == g) {
+                    c.remote_missing |= c.remote_saved;
+                    c.remote_saved = false;
+                    c.remote_checked = true;
+                }
+            }
+        }
+        let count = groups.len();
+        for ((host, path), (root, sessions)) in groups {
+            let data = serde_json::json!({"path":path,"sessions":sessions});
+            let remote = ssh::Remote {
+                host,
+                path,
+                cli: "claude".into(),
+                source: Some(root),
+            };
+            self.merge_remote(app, remote, &data, None, false);
+        }
+        self.sidebar(app);
+        self.save_remote(app);
+        app.set_source_error(if errors.is_empty() {
+            format!("已讀取 {count} 個 Linux Project；點選 Session 透過 SSH 繼續。").into()
+        } else {
+            errors.clone().into()
+        });
+        app.set_notice(errors.into());
+        if let Some(i) = event["target"]
+            .as_u64()
+            .map(|i| i as usize)
+            .filter(|&i| i < self.chats.len())
+        {
+            // A missing/disconnected source must not silently turn resume into a new session.
+            let source = self.projects[self.chats[i].group]
+                .remote
+                .as_ref()
+                .and_then(|r| r.source.as_ref());
+            let failed = source.is_some_and(|root| {
+                items
+                    .iter()
+                    .any(|s| s["error"].is_string() && s["root"].as_str() == root.to_str())
+            });
+            if !failed {
+                self.switch(app, i)
+            }
+        }
+    }
+
     fn remote_request(
         &mut self,
         app: &App,
@@ -162,6 +367,21 @@ impl State {
     }
     fn remote_group(&mut self, app: &App, g: usize, target: Option<usize>, focus: bool) {
         if let Some(remote) = self.projects[g].remote.clone() {
+            if remote.source.is_some() {
+                self.refresh_sources(
+                    app,
+                    None,
+                    target.or_else(|| {
+                        if focus {
+                            self.chats.iter().position(|c| c.group == g)
+                        } else {
+                            None
+                        }
+                    }),
+                    focus,
+                );
+                return;
+            }
             self.remote_request(app, remote.host, "project", remote.path, target, focus);
         }
     }
@@ -208,7 +428,25 @@ impl State {
             host: event["host"].as_str().unwrap_or_default().into(),
             path: data["path"].as_str().unwrap_or_default().into(),
             cli: data["cli"].as_str().unwrap_or_default().into(),
+            source: event["source"].as_str().map(PathBuf::from),
         };
+        self.merge_remote(
+            app,
+            remote,
+            data,
+            event["target"].as_u64().map(|i| i as usize),
+            event["focus"] == true,
+        );
+        self.save_remote(app);
+    }
+    fn merge_remote(
+        &mut self,
+        app: &App,
+        remote: ssh::Remote,
+        data: &serde_json::Value,
+        target: Option<usize>,
+        focus: bool,
+    ) {
         let g = match self.projects.iter().position(|p| {
             p.remote
                 .as_ref()
@@ -225,9 +463,12 @@ impl State {
             }
         };
         self.projects[g].remote = Some(remote);
-        self.projects[g].open = true;
+        if focus {
+            self.projects[g].open = true;
+        }
         let ids = data["sessions"].as_array().cloned().unwrap_or_default();
         for chat in self.chats.iter_mut().filter(|c| c.group == g) {
+            chat.remote_missing |= chat.remote_saved;
             chat.remote_saved = false;
             chat.remote_checked = true;
         }
@@ -245,16 +486,35 @@ impl State {
                 .find(|c| c.group == g && c.id.as_deref() == Some(id))
             {
                 c.title = title.into();
+                c.file = None;
+                c.remote_missing = false;
                 c.remote_saved = true;
                 c.remote_checked = true;
             } else {
                 let mut c = Chat::new(g, title, vec![]);
                 c.id = Some(id.into());
+                c.file = None;
+                c.remote_missing = false;
                 c.remote_saved = true;
                 c.remote_checked = true;
                 self.chats.push(c);
             }
         }
+        self.terminal_mode = true;
+        app.set_terminal_mode(true);
+        if focus {
+            app.set_remote_open(false);
+        }
+        if let Some(i) = target.filter(|&i| i < self.chats.len() && self.chats[i].group == g) {
+            self.switch(app, i);
+        } else if focus {
+            self.show_group(app, g);
+        } else {
+            self.sidebar(app);
+            self.terminal_tabs(app);
+        }
+    }
+    fn save_remote(&self, app: &App) {
         let remote_values = self
             .projects
             .iter()
@@ -270,20 +530,6 @@ impl State {
         })();
         if let Err(e) = saved {
             app.set_notice(format!("遠端清單未能儲存：{e}").into());
-        }
-        self.terminal_mode = true;
-        app.set_terminal_mode(true);
-        if event["focus"] == true {
-            app.set_remote_open(false);
-        }
-        let target = event["target"].as_u64().map(|i| i as usize);
-        if let Some(i) = target.filter(|&i| i < self.chats.len() && self.chats[i].group == g) {
-            self.switch(app, i);
-        } else if event["focus"] == true {
-            self.show_group(app, g);
-        } else {
-            self.sidebar(app);
-            self.terminal_tabs(app);
         }
     }
     fn hidden_key(&self, i: usize) -> Option<String> {
@@ -345,6 +591,10 @@ impl State {
             return;
         }
         let c = &mut self.chats[i];
+        if c.remote_missing && !c.shell {
+            app.set_terminal_status("Session 已不在來源中，請確認掛載資料夾或重整清單。".into());
+            return;
+        }
         let dir = &self.projects[c.group].dir;
         if c.group == 0
             && let Err(e) = fs::create_dir_all(dir)
@@ -442,6 +692,11 @@ impl State {
     fn live() -> Self {
         let dir = claude::data().join("chats");
         let mut state = Self {
+            sources: sources::load(),
+            source_cache: Default::default(),
+            source_busy: false,
+            source_seq: 0,
+            source_last: std::time::Instant::now() - Duration::from_secs(30),
             remote_seq: 0,
             remote_inflight: false,
             remote_last: std::time::Instant::now(),
@@ -483,6 +738,7 @@ impl State {
                 });
             }
         }
+        state.detach_sources();
         state
     }
     fn sync(&mut self, g: usize) -> io::Result<()> {
@@ -624,9 +880,12 @@ impl State {
                 {
                     continue;
                 }
-                if c.file.as_ref().is_some_and(|p| !p.is_file())
+                if (c.remote_missing
+                    || (self.projects[g].remote.is_none()
+                        && c.file.as_ref().is_some_and(|p| !p.is_file())))
                     && c.draft.is_empty()
                     && i != self.current
+                    && !self.terminals.contains_key(&i)
                 {
                     continue;
                 }
@@ -1021,6 +1280,11 @@ impl State {
         }
         Self {
             chats,
+            sources: sources::load(),
+            source_cache: Default::default(),
+            source_busy: false,
+            source_seq: 0,
+            source_last: std::time::Instant::now() - Duration::from_secs(30),
             remote_seq: 0,
             remote_inflight: false,
             remote_last: std::time::Instant::now(),
@@ -1201,6 +1465,107 @@ fn main() -> Result<(), slint::PlatformError> {
     let state = Rc::new(RefCell::new(state));
     let s = state.clone();
     let weak = app.as_weak();
+    app.on_source_manage(move || {
+        let a = weak.unwrap();
+        s.borrow().source_list(&a);
+        a.set_source_open(true);
+    });
+    let s = state.clone();
+    let weak = app.as_weak();
+    app.on_source_select(move |id| {
+        let a = weak.unwrap();
+        if let Some(source) = s.borrow().sources.get(id as usize) {
+            a.set_source_selected(id);
+            a.set_source_root(source.root.to_string_lossy().as_ref().into());
+            a.set_source_host(format!("ssh {}", source.host).into());
+        }
+    });
+    let s = state.clone();
+    let weak = app.as_weak();
+    app.on_source_save(move || {
+        let a = weak.unwrap();
+        let mut state = s.borrow_mut();
+        let host = match ssh::parse_host(&a.get_source_host()) {
+            Ok(h) => h,
+            Err(e) => {
+                a.set_source_error(e.to_string().into());
+                return;
+            }
+        };
+        let root = PathBuf::from(a.get_source_root().trim());
+        if !root.is_absolute() {
+            a.set_source_error("請輸入完整來源路徑，例如 I:/claude/projects".into());
+            return;
+        }
+        let selected = a.get_source_selected();
+        if state
+            .sources
+            .iter()
+            .enumerate()
+            .any(|(i, s)| i as i32 != selected && s.root == root && s.host == host)
+        {
+            a.set_source_error("這個來源與 SSH Host 已經加入".into());
+            return;
+        }
+        let i = if selected < 0 {
+            state.sources.len()
+        } else {
+            selected as usize
+        };
+        state.refresh_sources(&a, Some((i, sources::Source { root, host })), None, false);
+    });
+    let s = state.clone();
+    let weak = app.as_weak();
+    app.on_source_remove(move || {
+        let a = weak.unwrap();
+        let mut state = s.borrow_mut();
+        let i = a.get_source_selected();
+        if state.source_busy || i < 0 || i as usize >= state.sources.len() {
+            return;
+        }
+        let mut sources = state.sources.clone();
+        sources.remove(i as usize);
+        if let Err(e) = sources::save(&sources) {
+            a.set_source_error(e.to_string().into());
+            return;
+        }
+        state.sources = sources;
+        state.detach_sources();
+        state.save_remote(&a);
+        state.source_list(&a);
+        a.set_source_selected(-1);
+        a.set_source_root("".into());
+        a.set_source_host("ssh ".into());
+        a.set_source_error("已移除來源，SSH Project 與對話保留。".into());
+    });
+    let s = state.clone();
+    let weak = app.as_weak();
+    app.on_source_refresh(move || {
+        s.borrow_mut()
+            .refresh_sources(&weak.unwrap(), None, None, false)
+    });
+    let s = state.clone();
+    let weak = app.as_weak();
+    app.on_source_result(move |event| {
+        if let Ok(event) = serde_json::from_str(&event) {
+            s.borrow_mut().source_result(&weak.unwrap(), event)
+        }
+    });
+    let weak = app.as_weak();
+    app.on_source_pick(move || {
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            let result = platform::pick();
+            let _ = weak.upgrade_in_event_loop(move |a| match result {
+                Ok(Some(path)) => a.set_source_root(path.to_string_lossy().as_ref().into()),
+                Ok(None) => (),
+                Err(e) => a.set_source_error(e.to_string().into()),
+            });
+        });
+    });
+
+    let s = state.clone();
+    let weak = app.as_weak();
     app.on_remote_result(move |event| {
         if let Ok(event) = serde_json::from_str(&event) {
             s.borrow_mut().remote_result(&weak.unwrap(), event)
@@ -1337,6 +1702,13 @@ fn main() -> Result<(), slint::PlatformError> {
             move || {
                 if let Some(a) = weak.upgrade() {
                     let mut state = s.borrow_mut();
+                    if !state.demo
+                        && !state.sources.is_empty()
+                        && !state.source_busy
+                        && state.source_last.elapsed() > Duration::from_secs(10)
+                    {
+                        state.refresh_sources(&a, None, None, false);
+                    }
                     if state.terminal_mode {
                         state.terminal_frame(&a, false);
                         if !state.remote_inflight
@@ -1344,7 +1716,11 @@ fn main() -> Result<(), slint::PlatformError> {
                             && state.remote_last.elapsed() > Duration::from_secs(10)
                         {
                             let g = state.chats[state.current].group;
-                            if state.projects[g].remote.is_some() {
+                            if state.projects[g]
+                                .remote
+                                .as_ref()
+                                .is_some_and(|r| r.source.is_none())
+                            {
                                 state.remote_group(&a, g, None, false);
                             }
                         }

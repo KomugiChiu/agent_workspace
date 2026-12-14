@@ -91,3 +91,20 @@ Ubuntu 已以實際 Fcitx5 拼音驗證多行輸入列與直接終端的「你�
 Windows 的「開啟 CMD」會在 ConPTY 分頁執行系統 cmd.exe；嵌入畫面仍由 App 繪製。遠端 Project 同一按鈕改為「遠端 Shell」。
 
 外觀設定也會在正常關閉 App 時儲存當前深淺色模式、側欄寬度與中文輸入列開關。每個 Session 的多行草稿各自保留，切換再返回會還原；未送出的草稿目前不跨 App 重啟保存。
+
+## 從映射磁碟讀取 Linux Session
+
+Windows 若可讀取 Linux 的 `.claude/projects`，可在齒輪設定按「Session 來源…」：
+
+1. 輸入來源資料夾，例如 `I:\claude\projects`，或按「瀏覽…」選擇 projects 這一層。
+2. 輸入這份紀錄所屬 Linux 的 SSH Host，例如 `ssh oaalnx40`。
+3. 按「儲存並讀取」，關閉設定後，左側會依紀錄內的 Linux cwd 自動列出 Project 與 Session。
+4. 點選對話，即透過 SSH 在該 Linux 工作目錄執行原版 Claude resume。新對話也在 Linux 執行。
+
+不必把 Linux Project 掛載到 Windows，也不必逐一設定 Project 路徑映射。選擇的是 Linux 的 Session 紀錄根目錄；不能將同一份來源綁定到沒有這些紀錄的另一台主機。CLI 的工作目錄、登入、權限及設定繼續使用 Linux 環境。來源應對應遠端 Claude 正在使用的 config，Windows 的 Claude 設定不會被替換。
+
+此模式的清單查詢只讀映射目錄，不透過 SSH 取得 metadata，因此不需要 Linux Python 3，也不必連線即可列出對話。續聊仍需要可用的 SSH 連線和遠端 Claude CLI；不會改由 Windows Claude 繼續 Linux 對話。右側仍是互動終端，並非離線全文檢視器。
+
+來源設定存於 App 的 session-sources.json，可新增、編輯、移除。正常啟動後自動讀取，每 10 秒在背景重整；也可手動重整。未變更的 JSONL 使用 metadata 快取，唯讀掃描，不複製或修改來源。來源不可用時保留既有清單並顯示錯誤；移除來源會改回一般 SSH Project，保留終端與對話檔。
+
+已在 Ubuntu 用隔離共享目錄與真實 OpenSSH Client 驗證：清單查詢沒有 SSH metadata 呼叫、掃描不變更 JSONL、Linux cwd 歸類、同 ID resume、關閉重開與 App 重啟載入。Windows 映射磁碟和原生 ConPTY 仍需實機確認。

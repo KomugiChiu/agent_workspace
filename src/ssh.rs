@@ -11,6 +11,7 @@ pub struct Remote {
     pub host: String,
     pub path: String,
     pub cli: String,
+    pub source: Option<PathBuf>,
 }
 impl Remote {
     pub fn from_value(v: &Value) -> Option<Self> {
@@ -19,10 +20,11 @@ impl Remote {
             host,
             path: v["path"].as_str()?.into(),
             cli: v["cli"].as_str().unwrap_or("").into(),
+            source: v["source"].as_str().map(PathBuf::from),
         })
     }
     pub fn value(&self) -> Value {
-        json!({"host":self.host,"path":self.path,"cli":self.cli})
+        json!({"host":self.host,"path":self.path,"cli":self.cli,"source":self.source})
     }
 }
 pub fn parse_host(input: &str) -> io::Result<String> {
@@ -219,6 +221,16 @@ pub fn terminal_command(
                 "遠端找不到 Claude CLI，請先在 Linux 安裝 claude",
             ));
         }
+        if remote.cli == "claude" {
+            return Ok(format!(
+                "sh -lc {}",
+                quote(&format!(
+                    "cd {path} || exit; cli=$(command -v claude) || cli=\"$HOME/.local/bin/claude\"; exec \"$cli\" {} {}",
+                    if resume { "--resume" } else { "--session-id" },
+                    quote(id)
+                ))
+            ));
+        }
         let parent = remote.cli.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
         format!(
             "export PATH={}:\"$PATH\"; exec {} {} {}",
@@ -242,13 +254,20 @@ mod tests {
         assert!(parse_host("ssh host;echo test").is_err());
         assert!(parse_host("ssh -p 22 host").is_err());
         assert_eq!(quote("a'b"), "'a'\\''b'");
-        let r = Remote {
+        let mut r = Remote {
             host: "host".into(),
             path: "/tmp/a ' project".into(),
             cli: "/home/test/.local/bin/claude".into(),
+            source: None,
         };
         let cmd = terminal_command(&r, "valid-id", true, false).unwrap();
         assert!(cmd.contains("--resume"));
         assert!(!cmd.contains("-p "));
+        r.cli = "claude".into();
+        r.source = Some(PathBuf::from("I:/claude/projects"));
+        let cmd = terminal_command(&r, "valid-id", true, false).unwrap();
+        assert!(cmd.contains("command -v claude"));
+        assert!(!cmd.contains("I:/"));
+        assert!(cmd.contains("--resume"));
     }
 }

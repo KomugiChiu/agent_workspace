@@ -24,8 +24,9 @@ def run(base):
         def begin_auth(self,username):return True
         def public_key_auth_supported(self):return True
         def validate_public_key(self,username,key):return username=='fixture' and key==identity.convert_to_public()
-    errors=[]
+    errors=[];commands=[]
     async def handler(process):
+        commands.append(process.command)
         env=dict(os.environ,HOME=str(remote_home),CLAUDE_CONFIG_DIR=str(config),PATH='/usr/bin:/bin',SHELL='/bin/sh')
         env['TERM']=process.term_type or 'xterm-256color'
         child=None;master=None
@@ -96,7 +97,7 @@ def run(base):
         wid=int(sp.check_output(['xwininfo','-name','komugi agent workspace']).split(b'id: ')[1].split()[0],16)
         x.XSetInputFocus(d,wid,2,0)
         def click(a,b):
-            t.XTestFakeMotionEvent(d,0,a,b,0)
+            t.XTestFakeMotionEvent(d,0,int(a),int(b),0)
             for down in (1,0):t.XTestFakeButtonEvent(d,1,down,0)
             x.XSync(d,0);time.sleep(.12)
         def key(*seq):
@@ -108,15 +109,44 @@ def run(base):
             path=Path('target')/('ssh-'+name+'.xwd')
             sp.run(['xwd','-silent','-root','-out',path],check=True)
             sp.run(['ffmpeg','-loglevel','error','-y','-i',path,path.with_suffix('.png')],check=True)
-        click(162,143)
-        snap('dialog')
-        click(430,188);key('Control_L','a')
-        for k in ['s','s','h','space',*'oaalnx40']:key(k)
-        click(837,265) # Browse ~ using ssh alias from isolated config
-        time.sleep(1.1);snap('browse')
-        click(420,347) # first directory after ..
-        time.sleep(1.0);snap('project')
-        click(804,644)
+        if os.environ.get('KOMUGI_TEST_MOUNTED'):
+            # Same directory is shared with the fixture Linux host, analogous to a mapped drive.
+            click(230,37)
+            time.sleep(.2)
+            info=sp.check_output(['xwininfo','-id',str(wid)]).decode()
+            height=int(info.split('Height: ')[1].split()[0])
+            click(450,height/2+163) # settings -> Session sources
+            time.sleep(.3)
+            snap('mounted-dialog')
+            info=sp.check_output(['xwininfo','-id',str(wid)]).decode()
+            height=int(info.split('Height: ')[1].split()[0])
+            bottom=(height+min(620,height-44))/2
+            click(450,bottom-291);key('Control_L','a')
+            for k in str(config/'projects'):key({'/':'slash','.':'period'}.get(k,k))
+            click(450,bottom-214);key('Control_L','a')
+            for k in ['s','s','h','space',*'oaalnx40']:key(k)
+            original=file.read_bytes()
+            click(837,bottom-40)
+            store=appdata/'nvt-agents/session-sources.json'
+            time.sleep(.5);snap('mounted-saved')
+            wait_for(store.exists)
+            assert commands==[],commands # Listing must not require SSH or remote Python.
+            assert file.read_bytes()==original # Discovery is read-only.
+            snap('mounted-projects')
+            click(765,bottom-40) # close sources
+            click(707,height/2+163) # cancel settings
+            x.XResizeWindow(d,wid,1120,760);x.XSync(d,0);time.sleep(.2)
+            click(120,271) # session found from the mapped directory -> remote resume
+        else:
+            click(162,143)
+            snap('dialog')
+            click(430,188);key('Control_L','a')
+            for k in ['s','s','h','space',*'oaalnx40']:key(k)
+            click(837,265) # Browse ~ using ssh alias from isolated config
+            time.sleep(1.1);snap('browse')
+            click(420,347) # first directory after ..
+            time.sleep(1.0);snap('project')
+            click(804,644)
         wait_for(lambda:(config/'events').exists())
         events=lambda:[json.loads(l)for l in (config/'events').read_text().splitlines()]
         first=next(e for e in events()if 'start'in e)
@@ -136,6 +166,19 @@ def run(base):
         wait_for(lambda:len([e for e in events()if 'start'in e])==2)
         assert [e for e in events()if 'start'in e][1]['id']==sid
         snap('resumed')
+        if os.environ.get('KOMUGI_TEST_MOUNTED'):
+            # Configured source is automatically discovered after restart, without SSH metadata.
+            gui.terminate();gui.wait();time.sleep(.3)
+            gui=sp.Popen(['target/release/komugi-agent-workspace','--terminal'],env=env)
+            time.sleep(1.2)
+            wid=int(sp.check_output(['xwininfo','-name','komugi agent workspace']).split(b'id: ')[1].split()[0],16)
+            x.XSetInputFocus(d,wid,2,0);x.XResizeWindow(d,wid,1120,760);x.XSync(d,0)
+            click(120,231) # persisted Project starts collapsed
+            wait_for(lambda:len([e for e in events()if 'start'in e])==3)
+            assert [e for e in events()if 'start'in e][-1]['id']==sid
+            assert all('python3 -c' not in cmd for cmd in commands),commands
+            assert json.loads((appdata/'nvt-agents/session-sources.json').read_text())[0]['root']==str(config/'projects')
+            print('PASS mapped session source, no SSH metadata calls, Linux cwd mapping, remote resume same ID, read-only discovery')
         print('PASS real SSH client, trusted host key, alias command, remote folder browser, existing Linux session, remote interactive resume, input, close and resume same ID')
     finally:
         gui.terminate();gui.wait()

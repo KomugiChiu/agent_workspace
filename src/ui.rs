@@ -1,6 +1,7 @@
 slint::slint! {
     #[edition = "1.19"]
     import { ListView, ScrollView, ComboBox, Palette, LineEdit, SpinBox, CheckBox, Button, TextEdit } from "std-widgets.slint";
+    export struct SourceEntry {id:int,label:string}
     export struct RemoteDir { name:string, path:string }
     export struct Entry { title: string, group: bool, nested: bool, expanded: bool, active: bool, id: int }
     export struct Message { body: string, mine: bool }
@@ -303,6 +304,21 @@ slint::slint! {
         callback apply-settings();
         callback reset-settings();
         callback terminal-shell();
+        in-out property <bool> source-open;
+        in-out property <bool> source-busy;
+        in-out property <string> source-root;
+        in-out property <string> source-host:"ssh ";
+        in-out property <int> source-selected:-1;
+        in property <string> source-error;
+        in property <[SourceEntry]> source-entries;
+        callback source-manage();
+        callback source-select(int);
+        callback source-save();
+        callback source-remove();
+        callback source-refresh();
+        callback source-pick();
+        callback source-result(string);
+
         public function open-settings(){
             root.settings-ui-font=root.ui-family;
             root.settings-terminal-font=root.code-family;
@@ -625,6 +641,7 @@ slint::slint! {
                     Label { height:24px; text:root.settings-error; color:Theme.accent; font-size:12px; overflow:elide; }
                     HorizontalLayout { height:36px; spacing:12px;
                         Button { text:"還原預設"; clicked=>{root.reset-settings();} }
+                        Button { text:"Session 來源…"; clicked=>{root.source-manage();} }
                         Rectangle { horizontal-stretch:1; }
                         Button { text:"取消"; clicked=>{root.settings-open=false;} }
                         Button { text:"儲存並套用"; clicked=>{root.apply-settings();} }
@@ -666,6 +683,44 @@ slint::slint! {
                         Rectangle { horizontal-stretch:1; }
                         Button { text:"取消"; clicked=>{root.remote-cancel();} }
                         Button { text:root.remote-busy ? "連線中…" : "開啟此 Project"; enabled:!root.remote-busy; clicked=>{root.remote-add();} }
+                    }
+                }
+            }
+        }
+
+        if root.source-open: Rectangle {
+            background:#11131888; TouchArea {}
+            Rectangle {
+                width:min(720px,root.width - 46px); height:min(620px,root.height - 44px);
+                background:Theme.surface; border-color:Theme.line; border-width:1px; border-radius:16px;
+                VerticalLayout {padding:22px;spacing:10px;
+                    Label {height:32px;text:"掛載的 Linux Session 來源";font-size:20px;font-weight:700;}
+                    Label {height:42px;text:"從 Windows 可讀取的 .claude/projects 列出 Linux 對話；續聊仍透過 SSH 在 Linux 執行。";wrap:word-wrap;font-size:13px;}
+                    Rectangle {min-height:84px;vertical-stretch:1;border-width:1px;border-color:Theme.line;
+                        ListView {width:parent.width;height:parent.height;
+                            for source in root.source-entries: Rectangle {height:32px;
+                                background:source.id==root.source-selected ? Theme.raised : transparent;
+                                Label {x:8px;width:parent.width - 16px;text:source.label;overflow:elide;font-size:13px;}
+                                TouchArea {enabled:!root.source-busy;clicked=>{root.source-select(source.id);}}
+                            }
+                        }
+                    }
+                    Label {height:22px;text:"Session 來源資料夾（選 projects 這一層）";font-size:13px;}
+                    HorizontalLayout {height:35px;spacing:8px;
+                        LineEdit {enabled:!root.source-busy;text <=> root.source-root;placeholder-text:"例如 I:/claude/projects";}
+                        Button {enabled:!root.source-busy;text:"瀏覽…";clicked=>{root.source-pick();}}
+                    }
+                    Label {height:22px;text:"對應 Linux 的 SSH Host";font-size:13px;}
+                    LineEdit {height:35px;enabled:!root.source-busy;text <=> root.source-host;placeholder-text:"ssh oaalnx40";}
+                    Label {height:42px;font-size:12px;color:Theme.muted;wrap:word-wrap;text:"依對話紀錄內的 Linux 工作目錄自動歸類 Project。來源唯讀，不會複製或修改 Session；移除來源會保留已加入的 SSH Project。";}
+                    TextEdit {height:66px;read-only:true;text:root.source-error;font-size:12px;wrap:word-wrap;}
+                    HorizontalLayout {height:36px;spacing:8px;
+                        Button {enabled:!root.source-busy;text:"新增";clicked=>{root.source-selected=-1;root.source-root="";root.source-host="ssh ";}}
+                        Button {enabled:!root.source-busy && root.source-selected>=0;text:"移除";clicked=>{root.source-remove();}}
+                        Button {enabled:!root.source-busy;text:"重整";clicked=>{root.source-refresh();}}
+                        Rectangle {horizontal-stretch:1;}
+                        Button {text:"關閉";clicked=>{root.source-open=false;}}
+                        Button {enabled:!root.source-busy;text:root.source-busy ? "讀取中…" : "儲存並讀取";clicked=>{root.source-save();}}
                     }
                 }
             }
